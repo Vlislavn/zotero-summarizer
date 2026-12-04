@@ -2,6 +2,7 @@ import { Bullets, Fold } from './primitives.jsx';
 import { bandGloss, shortGoal, isSupportedGoal } from './briefModel.js';
 import { StudyFlow, ImpactGrid } from './StudyMap.jsx';
 import { GoalBoard } from './GoalBoard.jsx';
+import GoalBoardRequest from './GoalBoardRequest.jsx';
 import { QualityHeadline, ChecklistBasis, MaterialClaims } from './QualityHeadline.jsx';
 import { QualityDetails } from './QualityDetails.jsx';
 import { DigestRow, DigestRows } from './DigestRows.jsx';
@@ -75,12 +76,15 @@ function CaveatsFold({ m }) {
   );
 }
 
-function RelevanceFold({ m }) {
+function RelevanceFold({ m, goalBoardKey }) {
   const { goals, nHitGoals, goalLoc } = m;
+  const hasGoals = goals.length > 0;
   return (
-    <Fold label={`Relevance — ${nHitGoals} of ${goals.length} goals addressed`}
-      summary={goals.filter(isSupportedGoal).map(g => shortGoal(g.goal)).join(' · ') || 'No supported goal match recorded'} feedbackField="relevance">
-      <GoalBoard goals={goals} goalLoc={goalLoc} foldReasons />
+    <Fold label={hasGoals ? `Relevance — ${nHitGoals} of ${goals.length} goals addressed` : 'Goal board'}
+      summary={hasGoals ? goals.filter(isSupportedGoal).map(g => shortGoal(g.goal)).join(' · ') || 'No supported goal match recorded' : null}
+      feedbackField="relevance">
+      {hasGoals ? <GoalBoard goals={goals} goalLoc={goalLoc} foldReasons />
+        : <GoalBoardRequest key={goalBoardKey} itemKey={goalBoardKey} />}
     </Fold>
   );
 }
@@ -99,7 +103,7 @@ function ReferenceFold({ m }) {
 }
 
 // The full story page: the review as a stack of folds, every section in reading order.
-export function ReadingFolds({ model: m, onRegenerate, evidence, methodCard }) {
+export function ReadingFolds({ model: m, onRegenerate, evidence, methodCard, goalBoardKey }) {
   return <>
     <HowItWorksFold m={m} onRegenerate={onRegenerate} methodCard={methodCard} />
     <Fold label="Findings and applicability" defaultOpen feedbackField="findings">
@@ -108,7 +112,7 @@ export function ReadingFolds({ model: m, onRegenerate, evidence, methodCard }) {
     {m.digest && <AssessmentFold m={m} onRegenerate={onRegenerate} />}
     <CaveatsFold m={m} />
     {evidence}
-    {m.goals.length > 0 && <RelevanceFold m={m} />}
+    {(m.goals.length > 0 || goalBoardKey) && <RelevanceFold m={m} goalBoardKey={goalBoardKey} />}
     <ReferenceFold m={m} />
   </>;
 }

@@ -324,6 +324,7 @@ def startup(override_model: str | None = None, *, background: bool = True) -> No
 
     config = _load_config(current_settings, override_model)
     app_state = state()
+    app_state.startup_today_ranker = config.today.ranker
 
     _init_models(app_state, config, current_settings)
     _init_database(current_settings, app_state)

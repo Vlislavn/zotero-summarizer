@@ -95,6 +95,15 @@ class ProviderConfig(BaseModel):
         return self.thinking_effort != "off"
 
     @property
+    def host(self) -> str | None:
+        """Configured hostname only, without URL credentials, path or port."""
+        base = (self.base_url or "").strip()
+        try:
+            return urlsplit(base if "://" in base else f"//{base}").hostname
+        except ValueError:
+            return None
+
+    @property
     def is_local(self) -> bool:
         """Literal local endpoints share concurrency, credential and admission rules."""
         raw = (self.base_url or "").strip()
@@ -102,6 +111,7 @@ class ProviderConfig(BaseModel):
             return False
         # base_url may omit a scheme ("localhost:11434/v1"); urlsplit needs one
         # to populate .hostname, so prepend a dummy scheme when absent.
+        # A malformed URL raises ValueError here on purpose: probes report it as a failed check.
         if "://" not in raw:
             raw = "http://" + raw
         host = (urlsplit(raw).hostname or "").lower().rstrip(".")
@@ -144,6 +154,7 @@ class LLMRoutingConfig(BaseModel):
     feed: StageModelConfig = Field(default_factory=StageModelConfig)
     backlog: StageModelConfig = Field(default_factory=StageModelConfig)
     deep_review: StageModelConfig = Field(default_factory=StageModelConfig)
+    deep_review_fallback: DefaultModelConfig | None = None  # saved pair, not a stage
     # Operational Today-card stage (Todo #92). Not part of the deep-review
     # identity allowlist (#88): a card-model change must never stale a review.
     card: StageModelConfig = Field(default_factory=StageModelConfig)
@@ -158,11 +169,11 @@ class LLMRoutingConfig(BaseModel):
             raise ValueError(
                 f"default.provider {self.default.provider!r} is not in the providers registry"
             )
-        for stage in ROUTABLE_STAGES:
-            sm: StageModelConfig = getattr(self, stage)
-            if sm.provider is not None and sm.provider not in known:
+        for target in (*ROUTABLE_STAGES, "deep_review_fallback"):
+            selection = getattr(self, target)
+            if selection is not None and selection.provider is not None and selection.provider not in known:
                 raise ValueError(
-                    f"{stage}.provider {sm.provider!r} is not in the providers registry"
+                    f"{target}.provider {selection.provider!r} is not in the providers registry"
                 )
         return self
 

@@ -191,8 +191,8 @@ def test_unsupported_glyph_is_rejected_instead_of_silently_disappearing(monkeypa
         lambda *args, **kwargs: pytest.fail("glyph validation must precede document creation"),
     )
 
-    with pytest.raises(ValueError, match=r"U\+1F642"):
-        _article_pdf.render_text_pdf("unsupported emoji 🙂", max_bytes=10_000)
+    with pytest.raises(ValueError, match=r"U\+E000"):
+        _article_pdf.render_text_pdf("unsupported private-use character \ue000", max_bytes=10_000)
 
 
 def test_accented_greek_and_cyrillic_roundtrip_through_embedded_builtin_font():

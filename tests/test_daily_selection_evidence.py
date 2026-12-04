@@ -112,7 +112,7 @@ def test_dto_defaults_and_api_projection_are_additive_and_independent():
         "papers": [asdict(second)], "pool_size": 1, "lookback_hours": 168,
         "empty_role_events": [], "fellback_to_recent": False,
         "low_relevance_hidden": 0, "weak_slate": False, "selection_policy": "not_observed",
-        "unreviewed": [],
+        "unreviewed": [], "overflow": [], "funnel": {},
     }
     payload["papers"][0]["selection_evidence"]["fixture"] = True
     payload["empty_role_events"].append("fixture")
@@ -446,6 +446,8 @@ def test_assembly_and_api_use_the_same_post_review_mode_and_preserve_old_payload
     legacy = deepcopy(payload)
     legacy.pop("selection_policy")
     legacy.pop("unreviewed")
+    assert legacy.pop("overflow") == []
+    assert legacy.pop("funnel") == {}
     for paper in legacy["papers"]:
         paper.pop("selection_evidence")
     expected_paper = asdict(_paper(why=["fixture why"]))

@@ -251,28 +251,35 @@ def _training_metadata(
     }
 
 
+@dataclass(frozen=True, kw_only=True)
+class _ArtifactFit:
+    """Final model and its PCA configuration, separate from OOF calibration."""
+
+    classifier_name: str
+    fitted_model: Any
+    pca_object: Any
+    pca_dim: int
+
+
 def _build_artifact(
     matrix: _TrainMatrix,
     library: Any,
-    fitted_model: Any,
-    pca_object: Any,
+    fit: _ArtifactFit,
     calibrator: Any,
     *,
-    classifier_name: str,
     sha256: str,
-    pca_dim: int,
     metadata: dict[str, Any],
 ) -> TrainedClassifier:
     """Assemble the persisted artefact from the already-trained pieces."""
     return TrainedClassifier(
-        classifier_name=classifier_name,
+        classifier_name=fit.classifier_name,
         golden_csv_sha256=sha256,
         feature_dim=classifier.FEATURE_DIM,
-        pca_dim=pca_dim,
+        pca_dim=fit.pca_dim,
         X_train=matrix.X,
         y_train=matrix.y,
-        pca_object=pca_object,
-        fitted_model=fitted_model,
+        pca_object=fit.pca_object,
+        fitted_model=fit.fitted_model,
         calibrator=calibrator,
         t_keep=0.0,
         t_must=0.0,
@@ -389,9 +396,13 @@ def train_and_save(
 
     # 5. Build the artefact.
     sha256 = inputs.csv_sha256
+    fit = _ArtifactFit(
+        classifier_name=classifier_name, fitted_model=fitted_model,
+        pca_object=pca_object, pca_dim=pca_dim,
+    )
     trained = _build_artifact(
-        matrix, library, fitted_model, pca_object, calibrator,
-        classifier_name=classifier_name, sha256=sha256, pca_dim=pca_dim,
+        matrix, library, fit, calibrator,
+        sha256=sha256,
         metadata=_training_metadata(
             library, temporal,
             n_train=n_train,

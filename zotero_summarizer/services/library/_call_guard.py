@@ -2,7 +2,8 @@
 recent seconds, one retry, fail-closed after the second stall.
 
 Deadline = 3 × the stage's p90 (last 50 completed calls in this process, ≥5 samples),
-clamped to 180–900 s. No history → no deadline (the transport timeout still applies).
+clamped to 600–900 s so short early samples don't cut off long valid replies.
+Fewer than five samples → no guard deadline (the transport timeout still applies).
 A stalled call is abandoned on its worker thread: its per-review slot is released at once
 and its late result is discarded. At most 2 abandoned threads live at a time; beyond that
 calls run unguarded rather than piling up orphans. A call that returns or raises by itself
@@ -18,7 +19,7 @@ from typing import Any, Callable
 
 LOGGER = logging.getLogger("zotero_summarizer.llm")
 
-FACTOR, FLOOR_SECONDS, CEILING_SECONDS, MIN_SAMPLES, MAX_ORPHANS = 3.0, 180.0, 900.0, 5, 2
+FACTOR, FLOOR_SECONDS, CEILING_SECONDS, MIN_SAMPLES, MAX_ORPHANS = 3.0, 600.0, 900.0, 5, 2
 
 _LOCK = threading.Lock()
 _SECONDS: dict[str, deque[float]] = {}

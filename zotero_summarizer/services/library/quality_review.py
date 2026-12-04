@@ -248,8 +248,9 @@ def _verification_attempt(digest: PaperDigest, correction: bool) -> dict:
             'correction': correction, 'verifier_route': 'primary'}
 
 
-def _verification_tools(source_text: str, verifier: Any, llm: Any, goals: str, response_format: Any) -> tuple[Any, Any]:
+def _verification_tools(source_text: str, verifier: Any, llm: Any, goals: str, response_format: Any, template: str) -> tuple[Any, Any]:
     """``(verify(digest, attempt, claims=None), call(prompt, model))`` bound to one review's source and clients."""
+    from zotero_summarizer.services.library._field_repair import _REPAIR_INSTRUCTIONS
     from zotero_summarizer.services.library._review_attempt import observed_client
 
     def verify(digest, attempt, claims=None):
@@ -257,7 +258,7 @@ def _verification_tools(source_text: str, verifier: Any, llm: Any, goals: str, r
 
     def call(prompt, model, *, reasoning=True):
         # first repair attempt: the no-reasoning verifier-class client; the escalation uses the digest client
-        return observed_client(llm if reasoning else verifier, 'correction').pydantic_prompt(
+        return observed_client(llm if reasoning else verifier, 'correction', journal_template=(template, _REPAIR_INSTRUCTIONS)).pydantic_prompt(
             prompt=prompt, pydantic_model=model, **_decoder_kwargs(model, response_format))
 
     return verify, call
@@ -307,7 +308,7 @@ def assess_digest(
     is cleared before work and receives only the accepted existing checks and their
     original-source provenance, without another model call."""
     from zotero_summarizer.services.library._source_admission import admit_source
-    from zotero_summarizer.services.library._review_attempt import identity, observed_client, output_retry_stages, record
+    from zotero_summarizer.services.library._review_attempt import identity, journal_rule, observed_client, output_retry_stages, record
 
     if verification_audit is not None:
         verification_audit.clear()
@@ -361,11 +362,13 @@ def assess_digest(
 
     parse_retry = False
     try:
-        digest = coerce(observed_client(llm, 'generator').pydantic_prompt(prompt=prompt, pydantic_model=response_model, **extra))
+        digest = coerce(observed_client(llm, 'generator', journal_template=template).pydantic_prompt(
+            prompt=prompt, pydantic_model=response_model, **extra))
     except ValueError:
+        journal_rule('digest', lambda: {'status': 'rejected', 'reason': 'generation_parse_failed'})
         parse_retry = True
         prompt += _STRICT_RETRY_SUFFIX
-        retry = observed_client(llm, 'generator_parse_retry').pydantic_prompt(
+        retry = observed_client(llm, 'generator_parse_retry', journal_template=(template, _STRICT_RETRY_SUFFIX)).pydantic_prompt(
             prompt=prompt, pydantic_model=response_model, **extra,
         )
         digest = coerce(retry)
@@ -373,7 +376,7 @@ def assess_digest(
     verifier = verifier_llm or llm
     lineage = [_verification_attempt(digest, False)]
     lineage[0]['generation_parse_retry'] = parse_retry
-    verify, call = _verification_tools(source_text, verifier, llm, goals, response_format)
+    verify, call = _verification_tools(source_text, verifier, llm, goals, response_format, template)
     digest, checks = _verified_or_repaired(digest, lineage, prompt, verify, call)
     lineage[-1]['outcome'] = 'accepted'
     if retried := output_retry_stages():  # a call hit finish_reason=length and was re-run once with a larger budget

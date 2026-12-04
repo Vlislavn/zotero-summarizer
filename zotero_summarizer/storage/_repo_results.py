@@ -24,25 +24,6 @@ from zotero_summarizer.storage.db_core import (  # noqa: F401
 from zotero_summarizer.storage._repo_pending import _insert_pending_changes
 
 
-def create_batch_run(batch_id: str, total_items: int, successful_items: int, failed_items: int) -> None:
-    conn = _get_conn()
-    try:
-        conn.execute(
-            """
-            INSERT INTO batch_runs (batch_id, total_items, successful_items, failed_items)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(batch_id) DO UPDATE SET
-                total_items = excluded.total_items,
-                successful_items = excluded.successful_items,
-                failed_items = excluded.failed_items
-            """,
-            (batch_id, total_items, successful_items, failed_items),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-
 def insert_result(
     item_id: str,
     title: str,
@@ -262,35 +243,7 @@ def get_result_count(scope: str = "latest", batch_ids: list[str] | None = None) 
         conn.close()
 
 
-def get_batch_runs(limit: int = 20) -> list[dict[str, Any]]:
-    conn = _get_conn()
-    try:
-        rows = conn.execute(
-            """
-            SELECT batch_id, total_items, successful_items, failed_items, created_at
-            FROM batch_runs
-            ORDER BY created_at DESC
-            LIMIT ?
-            """,
-            (limit,),
-        ).fetchall()
-        return _rows_to_dicts(rows)
-    finally:
-        conn.close()
-
-
-def delete_result(item_id: str) -> bool:
-    conn = _get_conn()
-    try:
-        cursor = conn.execute("DELETE FROM triage_results WHERE item_id = ?", (item_id,))
-        conn.commit()
-        return cursor.rowcount > 0
-    finally:
-        conn.close()
-
-
 __all__ = [
-    "create_batch_run",
     "insert_result",
     "get_latest_results",
     "get_all_results",
@@ -298,6 +251,4 @@ __all__ = [
     "get_result_by_item_id",
     "get_latest_results_for_items",
     "get_result_count",
-    "get_batch_runs",
-    "delete_result",
 ]

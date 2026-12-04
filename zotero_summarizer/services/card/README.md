@@ -9,7 +9,8 @@ consent and served over a small API.
 read_card(key)      -> cached AI card OR facts-only (ai_available:false + reason); never calls the model
 generate_card(key)  -> facts + AI fields over the `card` stage, consent + spend-guarded, idempotent
 background.start()  -> Today's top-15 + the unreviewed shelf, <=4 in flight, via the feed tick; never blocks a request
-cached_bullets(keys)-> {key: TL;DR bullets} for fresh cached cards only (no facts, no model); feeds the Today shelf
+cached_preview(keys)-> shared consent/AI state + {key: cached TL;DR bullets}; no paper I/O or model calls
+cached_bullets(keys) -> {key: TL;DR bullets} for fresh cached cards only
 ```
 
 ## AI card (card.py, _ai.py, _consent.py, _store.py, background.py)
@@ -47,6 +48,25 @@ cached_bullets(keys)-> {key: TL;DR bullets} for fresh cached cards only (no fact
 - **API** (`api/routes/_card.py`): `GET /api/card/{key}` (cached or facts-only, never
   generates synchronously beyond facts) and `POST /api/card/{key}/generate` (single
   paper, idempotent, consent + caps). `key` is the stable/feed key.
+
+The [local model journal](../../model_journal.md) records AI bullet
+labels and whether grounding kept them, not their prose or the prompt.
+
+## Today evidence projection (`evidence.py`)
+
+The journal records the deterministic rule observations, including abstentions,
+without persisting link destinations.
+
+Pure projection for the bulk Today evidence pass, separate from the on-demand
+facts collector. Repository URLs and registry IDs are literal observations; data
+needs explicit availability and a locator, and numeric uncertainty needs an endpoint.
+Each positive has a source quote and a page or section. A literal observation
+(`source: rule` or `pdf_annotation`) stays literal if Jev also reports it. Only
+confirmed Jev positives with locatable quotes can fill remaining Method items
+(`source: jev`). This confirms the quote is in the paper, not that it answers the
+question. `with_questions` adds `asked` for these results when projecting the
+Today response, including cached rows. No `no` answers or the combined
+code/data/weights criterion mark any specific fact.
 
 ## Facts (facts.py)
 

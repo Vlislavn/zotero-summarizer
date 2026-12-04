@@ -176,7 +176,7 @@ def test_real_worker_limits_feed_acquisition_and_binds_owning_cache(tmp_path, mo
     monkeypatch.setattr(deep_review, "_review_one", review_one)
     monkeypatch.setattr(deep_review, "get_current_review", lambda _key: None)
     monkeypatch.setattr(deep_review, "_try_rebuild_render", Mock())
-    ctx = {"reader": reader, "_acquire_missing": True,
+    ctx = {"reader": reader, "_acquire_missing": True, "config": SimpleNamespace(research_goals=[], model_dump_json=lambda: "{}"),
            "_feed_contexts": {"paper": context} if feed_mode else {}}
 
     deep_review._review_worker({"item_key": "paper"}, ctx, "")

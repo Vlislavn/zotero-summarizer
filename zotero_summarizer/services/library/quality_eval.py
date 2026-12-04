@@ -17,6 +17,7 @@ from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from threading import Lock
+from time import perf_counter
 from typing import Any
 
 from zotero_summarizer.integrations import jev
@@ -282,8 +283,16 @@ def evaluate_quality(
     # on any EMP-family type" gate that leaked the clinical flag onto technical ML papers.
     red_flags = [msg for fam, msg in structural_flags if fam in spec.families]
     item_keys = [it.key for it in spec.items]
-    settled, jev_evidence, jev_grounded, jev_audit = (
-        _jev_checklist.settle(jev_target, [k for k in item_keys if not (k == "baselines" and resolved == pc.PaperType.DATASET_BENCHMARK.value)], body, title) if jev_target is not None else ({}, {}, set(), None))
+    settled, jev_evidence, jev_grounded, jev_audit = {}, {}, set(), None
+    if jev_target is not None:
+        from zotero_summarizer.services.library._review_attempt import current_paper
+
+        keys = [k for k in item_keys if not (k == "baselines" and resolved == pc.PaperType.DATASET_BENCHMARK.value)]
+        started = perf_counter()
+        result = _jev_checklist.settle(jev_target, keys, body, title)
+        _jev_checklist.record_journal(current_paper(), keys, result, seconds=perf_counter() - started,
+                                      usd_estimate=0.0 if jev_target.engine == 'local' else None, body=body)
+        settled, jev_evidence, jev_grounded, jev_audit = result
     llm_items = [it for it in spec.items if it.key not in settled] or list(spec.items)  # never an empty LLM rubric
     if len(llm_items) == len(spec.items):
         settled, jev_evidence, jev_grounded = {}, {}, set()

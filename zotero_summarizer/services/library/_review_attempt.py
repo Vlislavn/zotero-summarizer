@@ -14,9 +14,10 @@ from time import perf_counter
 from typing import Any
 from uuid import uuid4
 
+from zotero_summarizer import model_journal
 from zotero_summarizer.integrations.llm import LOGGER, InstrumentedLLMClient
 from zotero_summarizer.integrations.llm_callbacks import LLMOutputTruncated, observe_completions
-from zotero_summarizer.services.library import _call_guard
+from zotero_summarizer.services.library import _call_guard, _review_journal
 
 
 _CURRENT: ContextVar[Attempt | None] = ContextVar('review_attempt', default=None)
@@ -73,6 +74,8 @@ def _token_counts(usage: Any) -> dict[str, int]:
 class Attempt:
     def __init__(self, *, capture: bool = False, directory: Path | None = None, max_in_flight: int = 0):
         self.directory = directory
+        self.paper: model_journal.Paper | None = None
+        self.journal_id = uuid4().hex
         # One review's provider budget: parallel branches and their inner pools all queue here.
         self.slots = threading.BoundedSemaphore(max_in_flight) if max_in_flight > 1 else None
         self.capture = capture
@@ -197,37 +200,72 @@ def _transport_failures():
     return tuple(types)
 
 
-def observed_client(client: Any, stage: str | None = None) -> Any:
+def bind_paper(key: str, text: str) -> None:
+    attempt = _CURRENT.get()
+    if attempt is not None:
+        from zotero_summarizer.services._common import settings
+
+        attempt.paper = model_journal.Paper.from_text(settings(), key, text)
+
+
+def current_paper() -> model_journal.Paper | None:
+    attempt = _CURRENT.get()
+    return attempt.paper if attempt is not None else None
+
+
+def journal_rule(stage: str, project) -> None:
+    attempt = _CURRENT.get()
+    if attempt is not None and attempt.paper is not None:
+        attempt.paper.emit(stage, lambda: {"kind": "rule", "attempt_id": attempt.journal_id,
+                                           "usd_estimate": 0.0, "decision": project()})
+
+
+def record_retained_digest(digest: dict) -> None:
+    journal_rule('digest', lambda: {'status': 'retained', **_review_journal.digest_fields(digest)})
+
+
+def _collect_completion(response, usage, completion) -> None:
+    output = response.llm_output or {}
+    usage.update(_token_counts(output.get('token_usage')))
+    if response.generations and response.generations[0]:
+        generation = response.generations[0][0]
+        reason = (generation.generation_info or {}).get('finish_reason')
+        if reason in ('stop', 'length', 'tool_calls', 'content_filter', 'function_call',
+                      'end_turn', 'stop_sequence', 'max_tokens', 'refusal', 'tool_use', 'pause_turn'):
+            completion['finish_reason'] = reason
+        metadata = getattr(getattr(generation, 'message', None), 'response_metadata', {}) or {}
+        completion['model_version'] = metadata.get('model_name') or metadata.get('model') or output.get('model_name')
+        completion['content_chars'] = len(generation.text)
+
+
+def observed_client(client: Any, stage: str | None = None, *, journal_template: Any = None) -> Any:
     """Stage-labelled view of ``client`` so every call is timed and token-counted.
 
     ``stage=None`` keeps whatever label the wrapper already carries (nesting is
     unwrapped, never double-recorded), so a layer can label a whole block of calls
     while a specific call site keeps its own name."""
     if isinstance(client, _ObservedClient):
-        return _ObservedClient(client.client, stage or client.stage, client.attempt)
-    attempt = _CURRENT.get()
-    return _ObservedClient(client, stage or 'llm', attempt)
+        return _ObservedClient(client.client, stage or client.stage, client.attempt,
+                               journal_template if journal_template is not None else client.journal_template)
+    return _ObservedClient(client, stage or 'llm', _CURRENT.get(), journal_template)
 
 
 class _ObservedClient:
-    def __init__(self, client: Any, stage: str, attempt: Attempt | None):
+    def __init__(self, client: Any, stage: str, attempt: Attempt | None, journal_template: Any):
         self.client, self.stage, self.attempt = client, stage, attempt
+        self.journal_template = journal_template
 
     def __getattr__(self, name):
         return getattr(self.client, name)
 
-    def _run(self, call, client):
+    def _run(self, call, client, schema):
         """One guarded provider call on ``client``; provider failures become typed review errors."""
         from zotero_summarizer.api.errors import APIError
 
         def once():
-            usage: dict[str, int] = {}
-
-            def observe(response: Any) -> None:
-                usage.update(_token_counts((response.llm_output or {}).get('token_usage')))
-
-            with observe_completions(observe):
-                return call(client), usage
+            return _observe_call(lambda: call(client), self.client, self.stage, schema, self.journal_template,
+                                 paper=self.attempt.paper if self.attempt is not None else None,
+                                 attempt_id=self.attempt.journal_id if self.attempt is not None else None)
 
         try:
             return _call_guard.run(once, self.stage, self.attempt.slots if self.attempt is not None else None)
@@ -251,7 +289,7 @@ class _ObservedClient:
                                 else 'verification' if self.stage.startswith('verifier') else 'generation')
             raise
 
-    def _run_larger(self, call):
+    def _run_larger(self, call, schema):
         """After finish_reason=length: ONE re-run of the identical call with a bounded larger output
         budget. ``None`` when none is possible (unknown/ceiling budget, other client types, map chunks
         — those subdivide instead)."""
@@ -266,40 +304,65 @@ class _ObservedClient:
             self.attempt.record(self.stage, {'from_max_tokens': self.client.max_tokens,
                                              'to_max_tokens': larger.max_tokens}, kind='output_budget_retry')
         try:
-            return self._run(call, larger)
+            return self._run(call, larger, schema)
         except LLMOutputTruncated as exc:
             exc.output_budget_retried = True
             raise
         finally:
             larger.close()
 
-    def _invoke(self, call, prompt, kind):
+    def _invoke(self, call, prompt, kind, schema=None):
         if self.attempt is not None:
             self.attempt.record(self.stage, prompt, kind='prompt')
         try:
-            (value, usage), seconds = self._run(call, self.client)
+            (value, usage, completion), seconds = self._run(call, self.client, schema)
         except LLMOutputTruncated:
-            retried = self._run_larger(call)
+            retried = self._run_larger(call, schema)
             if retried is None:
                 raise
-            (value, usage), seconds = retried
+            (value, usage, completion), seconds = retried
         tok_per_s = round(usage['completion_tokens'] / seconds, 1) if usage.get('completion_tokens') and seconds > 0 else None
         if self.attempt is not None:
             self.attempt.record_call(self.stage, seconds, usage)
             self.attempt.record(self.stage, value, kind=kind)
         LOGGER.info(
             "LLM call stage=%s seconds=%.1f prompt_tokens=%s completion_tokens=%s "
-            "cached_tokens=%s reasoning_tokens=%s tok_per_s=%s",
+            "cached_tokens=%s reasoning_tokens=%s tok_per_s=%s finish_reason=%s content_chars=%s",
             self.stage, seconds, usage.get('prompt_tokens'), usage.get('completion_tokens'),
             usage.get('cached_tokens'), usage.get('reasoning_tokens'), tok_per_s,
+            completion.get('finish_reason'), completion.get('content_chars'),
         )
         return value
 
     def pydantic_prompt(self, *, prompt, **kwargs):
-        return self._invoke(lambda client: client.pydantic_prompt(prompt=prompt, **kwargs), prompt, 'parsed_response')
+        return self._invoke(lambda client: client.pydantic_prompt(prompt=prompt, **kwargs), prompt, 'parsed_response',
+                            schema=kwargs.get('pydantic_model'))
 
     def prompt(self, prompt):
         return self._invoke(lambda client: client.prompt(prompt), prompt, 'returned_value')
+
+
+def _observe_call(call, client, phase, schema, template, *, paper, attempt_id=None):
+    usage: dict[str, int] = {}
+    completion: dict[str, Any] = {}
+    started = perf_counter()
+    value, error = None, None
+    try:
+        with observe_completions(lambda response: _collect_completion(response, usage, completion)):
+            value = call()
+    except Exception as exc:
+        error = exc
+        raise
+    finally:
+        _review_journal.record_call(paper, phase, client, schema=schema, template=template, value=value,
+                                    error=error, usage=usage, completion=completion,
+                                    seconds=perf_counter() - started, attempt_id=attempt_id)
+    return value, usage, completion
+
+
+def journal_card_call(call, client, schema, template, paper):
+    """Use the same completion hook without changing card retry/error semantics."""
+    return _observe_call(call, client, 'card_tldr', schema, template, paper=paper)[0] if paper else call()
 
 
 def current_metadata() -> dict[str, Any] | None:

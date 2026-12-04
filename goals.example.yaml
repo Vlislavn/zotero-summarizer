@@ -1,13 +1,17 @@
 # goals.example.yaml — copy to goals.yaml (gitignored) and edit:
 #     cp goals.example.yaml goals.yaml
 #
-# goals.yaml holds ONLY your INTENT (research goals, triage criteria, rubric,
+# goals.yaml mostly holds your INTENT (research goals, triage criteria, rubric,
 # summary structure, language) plus the unavoidable LLM CONNECTION. Every
 # technical knob (model token budgets, thresholds, classifier params, prompts,
 # prestige/quality-review/corpus settings) is a VALIDATED CODE DEFAULT — it is not
 # configured here. To override one, set its `ZS_*` env var (see docs/overrides.md)
 # or, normally, just let the app calibrate it to your setup. The Settings UI / the
 # first-run wizard write this same file for you; hand-editing is the fallback.
+#
+# Optional persistent Today order. ZS_TODAY_RANKER overrides it at startup.
+# today:
+#   ranker: goal_cos_v1
 
 # --- Your research intent ----------------------------------------------------
 research_goals:
@@ -65,6 +69,7 @@ llm:
 #       api_key_env: OPENAI_API_KEY
 #   default: {provider: local, model: gpt-oss:20b}
 #   deep_review: {}             # inherits default unless you set provider/model
+#   deep_review_fallback: {provider: local, model: qwen3:8b}  # manual switch only
 
 # --- Institutional access (optional) -----------------------------------------
 # Only present when you turn it on (Settings → University access). Lets the review

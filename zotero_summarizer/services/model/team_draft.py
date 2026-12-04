@@ -58,8 +58,14 @@ def team_draft_merge(
     k: int,
     *,
     seed: str,
+    collapse_shared: bool = True,
+    mark_shared: bool = False,
 ) -> list[DraftPick]:
     """Merge ranked lists ``a`` and ``b`` into at most ``k`` picks (see module doc).
+
+    With ``collapse_shared=False``, the first drafter takes a shared head
+    and the other arm advances. ``mark_shared=True`` logs that head as
+    ``both`` without changing the picks or the draft rounds.
 
     Duplicate items WITHIN one list are an input error (rank lists are sets in
     order) — fail fast rather than silently double-draft.
@@ -80,7 +86,7 @@ def team_draft_merge(
         nb = b[ib] if ib < len(b) else None
         if na is None and nb is None:
             break
-        if na is not None and na == nb:
+        if collapse_shared and na is not None and na == nb:
             out.append(DraftPick(na, TEAM_BOTH, None))
             taken.add(na)
             continue
@@ -92,23 +98,25 @@ def team_draft_merge(
             continue
         # Competitive round: coin for draft order; both picks share a pair_id.
         first_is_a = rng.random() < 0.5
+        first, first_team = (na, TEAM_A) if first_is_a else (nb, TEAM_B)
+        if mark_shared and na == nb:
+            first_team = TEAM_BOTH
         if k - len(out) == 1:
             # No room for the partner — an unpaired half-round is not a comparison.
-            item, team = (na, TEAM_A) if first_is_a else (nb, TEAM_B)
-            out.append(DraftPick(item, team, None))
-            taken.add(item)
+            out.append(DraftPick(first, first_team, None))
             break
         pair_id += 1
-        first = (na, TEAM_A, a) if first_is_a else (nb, TEAM_B, b)
+        pair = None if first_team == TEAM_BOTH else pair_id
         second_team, second_list = (TEAM_B, b) if first_is_a else (TEAM_A, a)
-        out.append(DraftPick(first[0], first[1], pair_id))
-        taken.add(first[0])
-        # The second arm re-resolves its top available AFTER the first draft.
-        # Its head is still available by construction (na != nb here, and only
-        # first[0] was just taken) — an IndexError below would mean the round
-        # invariant broke, and loud is right.
+        out.append(DraftPick(first, first_team, pair))
+        taken.add(first)
+        # Re-resolve the second arm's head: without shared collapsing it may
+        # have just been taken by the first arm.
         js = _next_available(second_list, ib if first_is_a else ia, taken)
-        out.append(DraftPick(second_list[js], second_team, pair_id))
+        if js == len(second_list):
+            out[-1] = DraftPick(first, first_team, None)
+            continue
+        out.append(DraftPick(second_list[js], second_team, pair))
         taken.add(second_list[js])
     return out
 

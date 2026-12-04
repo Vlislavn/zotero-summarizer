@@ -65,6 +65,7 @@ function StatusUnavailable({ status, runner }) {
 function ReviewBody({ deep, settling, runner, sectionOverlay, itemKey, facts, onFeedbackActive }) {
   const review = <PaperReview deep={settling ? { ...deep, review_freshness: null } : deep} flat sectionOverlay={sectionOverlay} facts={facts}
     methodCard={<MethodCard itemKey={itemKey} />}
+    goalBoardKey={hasUsableDigest(deep) ? itemKey : null}
     evidence={<EvidenceFold itemKey={itemKey} lost={deep.not_established_fields || []} />}
     onRegenerate={runner.checkingStatus ? null : () => runner.run()} />;
   return deep.reviewed_at

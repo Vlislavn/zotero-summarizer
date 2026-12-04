@@ -13,7 +13,7 @@ import threading
 
 import pytest
 
-from zotero_summarizer.integrations import browser_fetch
+from zotero_summarizer.integrations import browser_fetch, pdf_fetch
 from zotero_summarizer.integrations.app_rss import RssUrlRejected
 
 
@@ -280,7 +280,7 @@ def test_chrome_channel_persistent_pdf_download_keeps_redirect_cookies(
     profile = tmp_path / "chrome-profile"
     cache = tmp_path / "cache"
     pdf_url = "http://paper.example/auth_download"
-    raw_publisher_path = browser_fetch._cache_path(pdf_url, cache)
+    raw_publisher_path = pdf_fetch.cached_path(pdf_url, cache)
     article_snapshot_path = (
         cache / "article-snapshots" / f"{hashlib.sha256(pdf_url.encode('utf-8')).hexdigest()}.pdf"
     )

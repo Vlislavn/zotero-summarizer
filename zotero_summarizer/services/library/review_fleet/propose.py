@@ -151,6 +151,7 @@ def effective_read_decision(
 def apply_reading_policy(
     digest: dict[str, Any],
     quality: dict[str, Any] | None,
+    *, writing_withheld: bool = False,
 ) -> tuple[dict[str, Any], str, list[str]]:
     """Project reading and scientific grade; the caller retains the raw model digest."""
     grade = _grade(digest, quality)
@@ -165,6 +166,10 @@ def apply_reading_policy(
         warnings.append("This is an idea paper; its claims are not yet backed by evidence.")
     if "writing_friction" in flags:
         warnings.append("Idea preserved; writing friction is high.")
+    if writing_withheld:
+        warnings.append("Writing reasons withheld because they could not be verified.")
+        if digest.get("writing_friction") is None and "writing_not_assessed" not in flags:
+            flags.append("writing_not_assessed")
     reason = str(digest.get("read_why") or "")
     warnings = [warning for warning in warnings if warning not in reason]
     if effective != raw or warnings or grade != str(digest.get("grade") or ""):
@@ -195,7 +200,8 @@ def project_review(entry: dict[str, Any], *, present: bool = True) -> dict[str, 
         source = source_text.withheld_digest(source, reason)
         quality = QualityEval(quality_band="uncertain", basis="not_assessed").model_dump()
         entry = {**entry, "source_unreadable": reason, "model_read_decision": ""}
-    digest, raw, flags = apply_reading_policy(source, quality)
+    digest, raw, flags = apply_reading_policy(
+        source, quality, writing_withheld="writing_reasons" in (entry.get("not_established_fields") or ()))
     retained_flags = [] if entry.get("model_digest") else entry.get("reading_policy_flags", [])
     return {**entry, "digest": digest, "quality": quality, "model_read_decision": entry.get("model_read_decision", raw),
             "reading_policy_flags": list(dict.fromkeys([*retained_flags, *flags]))}

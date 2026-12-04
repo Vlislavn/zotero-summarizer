@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { addToLibrary, fetchDailyMembers, fetchDailySlate, submitDailyVerdict, trashPapers, undoDailyVerdict } from '../api/dailyApi.js';
 import { readStorage } from '../utils/safeStorage.js';
+import { seedTodayEvidence } from '../components/today/useTodayEvidence.js';
 import {
   TODAY_MEMBERS_QUERY, TODAY_STORAGE_KEY, TODAY_VISIT_QUERY, VISIT_LIMIT,
-  actionReply, applyMemberFacts, createTodayVisit, memberInFlight, memberNeedsCarry, memberParked, memberPresentation, readTodayVisit, updateTodayVisit,
+  actionReply, applyMemberFacts, createTodayVisit, memberInFlight, memberNeedsCarry, memberParked, memberPresentation, readTodayVisit, serializeTodayVisit, updateTodayVisit,
 } from '../utils/todayVisit.js';
 
 export default function useTodayVisit(enabled, awaitingStatus = false) {
@@ -13,7 +14,7 @@ export default function useTodayVisit(enabled, awaitingStatus = false) {
   const activeSelections = useIsMutating({ mutationKey: ['today-selection'] });
   const [persistenceFailed, setPersistenceFailed] = useState(() => {
     const cached = client.getQueryData(TODAY_VISIT_QUERY);
-    return Boolean(cached && !cached.invalid && readStorage(TODAY_STORAGE_KEY) !== JSON.stringify(cached));
+    return Boolean(cached && !cached.invalid && readStorage(TODAY_STORAGE_KEY) !== serializeTodayVisit(cached));
   });
   const visitQuery = useQuery({
     queryKey: TODAY_VISIT_QUERY, queryFn: readTodayVisit, initialData: readTodayVisit,
@@ -36,11 +37,13 @@ export default function useTodayVisit(enabled, awaitingStatus = false) {
     return () => window.removeEventListener('storage', changed);
   }, [client]);
 
+  const memberIds = useMemo(() => visit?.members.map(member => member.paper.item_id) ?? [], [visit?.members]);
+  const membersKey = [...TODAY_MEMBERS_QUERY, visit?.id, memberIds];
   const membersQuery = useQuery({
-    queryKey: [...TODAY_MEMBERS_QUERY, visit?.id],
-    enabled: enabled && Boolean(visit && !visit.invalid && visit.members.length),
+    queryKey: membersKey,
+    enabled: enabled && Boolean(visit && !visit.invalid && memberIds.length),
     queryFn: async ({ signal }) => {
-      const response = await fetchDailyMembers(visit.members.map(member => member.paper.item_id), signal);
+      const response = await fetchDailyMembers(memberIds, signal);
       applyMemberFacts(visit, response); // Reject incomplete/foreign response sets before cache publication.
       return response;
     },
@@ -54,10 +57,14 @@ export default function useTodayVisit(enabled, awaitingStatus = false) {
     // entry (verdict/review finished elsewhere, explicit Refresh) is NOT trusted below.
     gcTime: 5 * 60 * 1000,
   });
-  const membersInvalidated = Boolean(client.getQueryState([...TODAY_MEMBERS_QUERY, visit?.id])?.isInvalidated);
+  const membersInvalidated = Boolean(client.getQueryState(membersKey)?.isInvalidated);
   useEffect(() => {
-    if (membersQuery.data && visit?.id) update(current => applyMemberFacts(current, membersQuery.data), visit.id);
-  }, [membersQuery.data, membersQuery.dataUpdatedAt, visit?.id, update]);
+    if (!membersQuery.data || !visit?.id) return;
+    // A verdict can append a member between this render and the persistence effect.
+    update(current => current.members.length === memberIds.length
+      && current.members.every((member, index) => member.paper.item_id === memberIds[index])
+      ? applyMemberFacts(current, membersQuery.data) : null, visit.id);
+  }, [membersQuery.data, membersQuery.dataUpdatedAt, memberIds, visit?.id, update]);
   const effectiveVisit = useMemo(() => membersQuery.data && visit && !visit.invalid
     ? applyMemberFacts(visit, membersQuery.data) : visit, [visit, membersQuery.data]);
   // Retained data is trusted unless explicitly invalidated: our own revalidation (in-flight or failed
@@ -88,12 +95,28 @@ export default function useTodayVisit(enabled, awaitingStatus = false) {
     onSuccess: (response, previous) => {
       const result = update(current => createTodayVisit(response, current), previous?.id || null);
       if (!result.updated && result.saved === false) throw new Error('New shortlist could not be saved; the previous shortlist was kept.');
+      if (result.updated) seedTodayEvidence(client, client.getQueryData(TODAY_VISIT_QUERY).id, response);
     },
     retry: false,
   });
   useEffect(() => {
     if (enabled && !visit && selection.isIdle) selection.mutate(null);
   }, [enabled, visit, selection]);
+
+  const archive = useMutation({
+    mutationFn: () => fetchDailySlate({ K: VISIT_LIMIT, older: true }),
+    onSuccess: (slate, visitId) => {
+      const result = update(current => ({ ...current, archive: {
+        id: slate.slate_id, rows: [...slate.papers, ...slate.overflow, ...slate.unreviewed],
+        funnel: slate.funnel, cardPreview: slate.card_preview, revealed: VISIT_LIMIT,
+      } }), visitId);
+      if (result.updated) seedTodayEvidence(client, visitId, slate, true);
+    },
+    retry: false,
+  });
+  const reveal = older => update(current => older
+    ? { ...current, archive: { ...current.archive, revealed: current.archive.revealed + VISIT_LIMIT } }
+    : { ...current, revealed: (current.revealed ?? VISIT_LIMIT) + VISIT_LIMIT }, visit?.id);
 
   // Revalidate without marking the cache untrusted (invalidate would set isInvalidated and blank the slate).
   const refresh = useCallback(() => client.refetchQueries({ queryKey: TODAY_MEMBERS_QUERY, type: 'active' }), [client]);
@@ -139,8 +162,11 @@ export default function useTodayVisit(enabled, awaitingStatus = false) {
       : submitDailyVerdict({ itemId: request.itemId, priority: request.priority, chips: request.chips }),
     // The undone decision's carried review action no longer matches the server facts and would hold the card.
     onSuccess: (_response, request) => {
-      if (request.kind === 'undo') update(current => ({ ...current, members: current.members.map(member =>
-        member.paper.item_id === request.itemId ? { ...member, action: null } : member) }));
+      update(current => ({ ...current, browseDecided: request.kind === 'undo'
+        ? (current.browseDecided ?? []).filter(id => id !== request.itemId)
+        : [...new Set([...(current.browseDecided ?? []), request.itemId])],
+      members: request.kind === 'undo' ? current.members.map(member =>
+        member.paper.item_id === request.itemId ? { ...member, action: null } : member) : current.members }));
     },
     onSettled: refresh,
     retry: false,
@@ -183,6 +209,7 @@ export default function useTodayVisit(enabled, awaitingStatus = false) {
     renew: () => selection.mutate(effectiveVisit || null), refresh, act,
     retry: member => act(member.action.kind, [member.paper.item_id], member.action.collectionKey, true),
     decide, undoDecision, decisionPending: decisionMutation.isPending,
+    reveal, loadArchive: () => archive.mutate(visit.id), archivePending: archive.isPending, archiveError: archive.error,
     selectedIds, toggleSelect, setSelected,
   };
 }

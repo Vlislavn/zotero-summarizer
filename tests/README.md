@@ -17,6 +17,9 @@ cd frontend && npm test            # frontend unit tests
 frontend into a disposable directory, leaving `frontend/dist` untouched. Setup,
 the check/publish flow and PR rules: [CONTRIBUTING.md](../CONTRIBUTING.md#check-and-publish).
 
+`test_deep_review.py` and `test_deep_review_tiering.py` check that deep review
+publishes its digest and independent quality assessment without running the goal board.
+
 ## Isolation
 
 [`conftest.py`](conftest.py) isolates every ordinary test:
@@ -42,6 +45,7 @@ Rules for tests:
   `_zotero_fixtures.py`, `_gateway_process.py` (below).
 - Do not set `HF_HUB_OFFLINE`: it also changes RSS/PDF/search acquisition policy,
   not only model downloads. Use `ZS_OFFLINE` where the app contract needs it.
+- Daily selection tests check eligible membership and pool size via the assembled slate.
 - This is not an OS sandbox. Production code never imports test helpers.
 
 ## Opt-in suites
@@ -110,6 +114,9 @@ feature actions distinct. Missing judgments stay unmeasured.
 - **Unexpected skips:** read the skip reason; opt-in prerequisites above are the usual cause.
 - **Network assertion** ("Tests must mock network connections"): an unowned test
   reached a socket; inject a transport or use an owned fixture.
+- **Schema versions:** `test_migration_versions_remain_ordered_and_aligned` checks
+  both namespace sequences; `test_v11_upgrade_preserves_original_evaluation_and_legacy_cursor`
+  checks an older triage database against the current version (v23).
 - **Docs checks:** [`test_documentation.py`](test_documentation.py) validates the
   doc inventory, local links/anchors and feature-paragraph structure;
   [`test_config_overrides.py`](test_config_overrides.py) compares the override

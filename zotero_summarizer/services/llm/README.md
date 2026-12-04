@@ -23,6 +23,9 @@ receipts use their own request slice, not a completed sibling. Native success is
 not hardware admission. Local UNKNOWN still refuses before construction (except the memory-checked probe above), ordinary
 hosted diagnostics keep independent-model continuation, and client close is cleanup
 rather than finality. Safety receipts stay in the existing selected Doctor file.
+The factory tags the text adapters with route/model/local metadata for the
+[model journal](../../model_journal.md), never endpoint or credentials.
+
 Explicit `request_timeout_seconds` lets an owned full-review caller select a finite
 request deadline, capped by `Settings.summary_timeout_seconds`. Omitted verification
 deadlines keep the tiny-probe cap. Invalid/nonfinite budgets refuse before credentials;
@@ -42,6 +45,12 @@ Missing/rejected Telegram routes retain a reason/detail without blocking an
 unrelated default change or weakening no-fallback. Crossed partial pairs require explicit prior-pair,
 or new-default corrections (or cancel), never unverified mixed-pair retention, plus a refreshed preview;
 readback compares the intended explicit stage fields too. No silent pin/reset occurs. No old provider or stage option is changed/deleted.
+`deep_review_fallback` can be assigned and read back through the same flow as a
+separate target, not a stage or an active consumer. The explicit switch promotes
+that complete pair and saves the outgoing effective pair in one publication. The
+incoming provider must pass the shared approval and credential checks, including
+on switch-back. Existing reviews keep their client; future calls resolve the new
+route. There is no automatic failover, inference, or credential write on switch.
 `connection_state.py` stores only task receipts below `Settings.data_dir`, not a
 second provider/client registry. Intent precedes config publication so readback can
 compare the exact provider/default from disk after a lost acknowledgement. A failed
@@ -144,6 +153,13 @@ Viewing, registration, listing, impact and selection saving never invoke a probe
   No unsupported parameter is injected and generator configuration is unchanged.
   Declared `structured_output` applies schema constraints to every Pydantic call
   through the shared adapter, including CLI calls and verifier/correction passes.
+  Known issue on Ollama's OpenAI-compatible endpoint: ChatOpenAI sends the
+  configured `max_tokens` as `max_completion_tokens`, which the measured Ollama
+  backend ignores. A local `qwen3:8b` probe at 60 returned a full reply through
+  `build_llm`; raw requests yielded 1,492 tokens with `max_completion_tokens: 60`
+  versus 60 tokens and `finish_reason: length` with `max_tokens: 60`. The app
+  does not add the Ollama-specific field: enforcing it can cut off replies that
+  would otherwise pass verification.
 - `concurrency.py` holds the LLM fan-out widths (`effective_llm_concurrency`, `deep_review_fleet_concurrency`,
   `deep_review_sub_concurrency`): local provider → serial, remote → its caps; shared by the daemon,
   deep-review job and `verify-deep-review` CLI.

@@ -77,14 +77,14 @@ def _looks_like_heading(line: str) -> bool:
     return False
 
 
-def extract_pdf_content(pdf_path: Path, *, use_docling: bool = False) -> dict[str, Any]:
+def extract_pdf_content(pdf_path: Path, *, use_docling: bool = False, with_pages: bool = False) -> dict[str, Any]:
     """Selected parser text/sections plus common PDF metadata and annotation URIs."""
     with fitz.open(pdf_path) as doc:
         if use_docling:
             from zotero_summarizer.services.library import _paper_docling
             content = _paper_docling.extract(pdf_path)
         else:
-            content = _extract_fitz_body(doc)
+            content = _extract_fitz_body(doc, with_pages=with_pages)
         meta = doc.metadata or {}
         full_text = content["full_text"]
         return {
@@ -98,7 +98,7 @@ def extract_pdf_content(pdf_path: Path, *, use_docling: bool = False) -> dict[st
         }
 
 
-def _extract_fitz_body(doc: fitz.Document) -> dict[str, Any]:
+def _extract_fitz_body(doc: fitz.Document, *, with_pages: bool = False) -> dict[str, Any]:
     pages: list[str] = []
     sections: list[dict[str, Any]] = []
     current_title = "Front matter"
@@ -134,7 +134,11 @@ def _extract_fitz_body(doc: fitz.Document) -> dict[str, Any]:
     flush()
 
     full_text = "\n\n".join(pages).strip()
-    return {"full_text": full_text, "sections": sections or _sections_by_page(pages)}
+    body = {"full_text": full_text, "sections": sections or _sections_by_page(pages)}
+    if with_pages:
+        body["pages"] = pages
+        body["page_links"] = [extract_link_uris([page]) for page in doc]
+    return body
 
 
 def extract_pdf_figures(pdf_path: Path, figures_dir: Path, *, max_figures: int = 30) -> list[dict[str, Any]]:

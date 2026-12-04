@@ -10,6 +10,7 @@ import random
 import sqlite3
 from itertools import chain, islice, zip_longest
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -49,6 +50,7 @@ def _pick_unread_batch_round_robin(
     batch_size: int | None,
     feed_library_ids: list[int] | None,
     exclude_feed_names: set[str] | None = None,
+    on_pick: Callable[[int | None], None] | None = None,
 ) -> list[dict[str, Any]]:
     """Pick unread items across feeds.
 
@@ -76,6 +78,8 @@ def _pick_unread_batch_round_robin(
             )
         feed_library_ids = [int(f["library_id"]) for f in kept]
     if not feed_library_ids:
+        if on_pick is not None:
+            on_pick(0)
         return []
 
     if batch_size is not None and batch_size <= 0:
@@ -83,13 +87,17 @@ def _pick_unread_batch_round_robin(
     feed_order = list(dict.fromkeys(feed_library_ids))
     if batch_size is not None:
         random.shuffle(feed_order)
+    limit = None if batch_size is None else batch_size * 2
     pools = [
         reader.get_feed_items(
-            feed_library_id=int(lib_id), unread_only=True, order="oldest_first",
-            limit=None if batch_size is None else batch_size * 2,
+            feed_library_id=int(lib_id), unread_only=True, order="oldest_first", limit=limit,
         )
         for lib_id in feed_order
     ]
+    if on_pick is not None:
+        # A saturated pool may have more unread items; do not guess or query again.
+        complete = limit is None or all(len(pool) < limit for pool in pools)
+        on_pick(sum(map(len, pools)) if complete else None)
     if batch_size is None:
         return list(chain.from_iterable(pools))
     round_robin = (item for row in zip_longest(*pools) for item in row if item is not None)
@@ -103,6 +111,7 @@ def pick_and_log(
     feed_library_ids: list[int] | None,
     exclude_feed_names: set[str],
     tick_id: str,
+    on_pick: Callable[[int | None], None] | None = None,
 ) -> list[dict[str, Any]]:
     """Round-robin pick unread items and log the per-feed breakdown."""
     raw = _pick_unread_batch_round_robin(
@@ -110,6 +119,7 @@ def pick_and_log(
         batch_size=batch_size,
         feed_library_ids=feed_library_ids,
         exclude_feed_names=exclude_feed_names,
+        on_pick=on_pick,
     )
     if raw:
         per_feed = Counter(item["feed_library_id"] for item in raw)

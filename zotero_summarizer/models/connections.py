@@ -25,7 +25,9 @@ class ConnectionSelection(BaseModel):
     revision: str
     model: str = Field(min_length=1, max_length=1024)
     preview: str | None = None
-    targets: list[Literal['default', 'feed', 'backlog', 'deep_review']] = Field(default_factory=lambda: ['default'], min_length=1, max_length=4)
+    targets: list[Literal['default', 'feed', 'backlog', 'deep_review', 'deep_review_fallback']] = Field(
+        default_factory=lambda: ['default'], min_length=1, max_length=5,
+    )
     corrections: dict[Literal['feed', 'backlog', 'deep_review'], Literal['previous', 'default']] = Field(default_factory=dict)
 
     @field_validator('targets')

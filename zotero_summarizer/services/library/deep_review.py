@@ -22,6 +22,7 @@ from zotero_summarizer.services.library import (
     _map_reduce,
     _paper_body,
     _review_cache,
+    _review_failures,
     _review_queue,
     quality_review,
     reading_queue,
@@ -167,8 +168,7 @@ def _review_one(
     from zotero_summarizer.services.library._review_identity import build_review_identity
     from zotero_summarizer.services.library._digest_audit import bind_cached_audit
     item_key = str(item["item_key"])
-    detail = reader.get_item_detail(item_key)
-    if detail is None:
+    if (detail := reader.get_item_detail(item_key)) is None:
         return None
 
     title = str(detail.get("title") or item.get("title") or "") or "Untitled"
@@ -180,6 +180,7 @@ def _review_one(
 
     model_digest = digest_dump = quality_dump = goal_dump = paper_type_dump = section_overlay = code_link_dump = text_window = None
     reading_policy_flags: list[str] = []
+    not_established_fields: list[str] = []
     unreadable = ""
 
     if pdf_path and quality_enabled:
@@ -189,17 +190,19 @@ def _review_one(
         text, text_window = _paper_body.read_body(extractor, pdf_path, config, lean_tier)  # ONE cleaned body for every stage
         if not text:
             raise ValueError("PDF extraction returned no text")
+        _review_attempt.bind_paper(item_key, text)
         unreadable = source_text.unreadable_source(text, title)  # bot-wall/error page: no LLM stage, no verdict
         if not unreadable:
             def compute_digest() -> Any:
                 reporter.phase("digest", is_call=True)
-                digest = _map_reduce.digest_for_strategy(
-                    title, text, config, map_llm=llm_map or llm, reduce_llm=llm_digest or llm,
-                    budget=_map_reduce.ChunkBudget(
-                        max_chars=text_window["cap"], chunk_chars=config.quality_review.map_chunk_chars, sub_concurrency=sub_concurrency, whole_body=text_window["whole_body"],
-                    ),
-                    focus_prompt=focus_prompt, response_format=response_format, verification_audit=verification_audit,
-                    **({"feed_context": feed_context, "feed_out": feed_out} if feed_context is not None else {}))
+                with _review_failures.remember_rejection(item_key, review_identity, enabled=feed_context is None):
+                    digest = _map_reduce.digest_for_strategy(
+                        title, text, config, map_llm=llm_map or llm, reduce_llm=llm_digest or llm,
+                        budget=_map_reduce.ChunkBudget(
+                            max_chars=text_window["cap"], chunk_chars=config.quality_review.map_chunk_chars, sub_concurrency=sub_concurrency, whole_body=text_window["whole_body"],
+                        ),
+                        focus_prompt=focus_prompt, response_format=response_format, verification_audit=verification_audit,
+                        **({"feed_context": feed_context, "feed_out": feed_out} if feed_context is not None else {}))
                 reporter.finish("digest")
                 return digest
 
@@ -215,20 +218,23 @@ def _review_one(
                 ))
             model_digest, digest_dump = digest.model_dump(), digest.model_dump()  # distinct: projection must not alias the retained raw digest
             from zotero_summarizer.services.library.review_fleet.propose import apply_reading_policy
+            not_established_fields = (verification_audit.get("lineage") or [{}])[-1].get("not_established_fields", [])
             digest_dump, _, reading_policy_flags = apply_reading_policy(
-                digest_dump, quality_dump,
+                digest_dump, quality_dump, writing_withheld="writing_reasons" in not_established_fields,
             )
             PaperDigest.model_validate(digest_dump)
+            _review_attempt.record_retained_digest(digest_dump)
             reporter.summary()
+        else:
+            _review_attempt.journal_rule('digest', lambda: {'status': 'abstain', 'reason': 'unreadable_source'})
 
-    final_identity = build_review_identity(config=config, pdf_path=pdf_path, source_kind=source_kind, focus_prompt=focus_prompt)
-    if review_identity != final_identity:
+    if review_identity != build_review_identity(config=config, pdf_path=pdf_path, source_kind=source_kind, focus_prompt=focus_prompt):
         raise ValueError("Review source changed during generation")
     return bind_cached_audit({
         "review_contract_version": REVIEW_CONTRACT_VERSION,
-        "review_identity": final_identity,
+        "review_identity": review_identity,
         "verification_audit": verification_audit or None,
-        "not_established_fields": ((verification_audit.get("lineage") or [{}])[-1]).get("not_established_fields", []),
+        "not_established_fields": not_established_fields,
         "provenance": provenance or {},
         "text_window": text_window,
         "digest": digest_dump,
@@ -382,9 +388,11 @@ def _review_worker(item: dict[str, Any], ctx: dict[str, Any], focus_prompt: str)
                     entry["login_url"] = acquired.login_url
             if _review_attempt.publishable_entry(entry, get_current_review(item_key), acquired):
                 with _review_cache.review_publication_lock():
-                    _review_cache.keep_previous_if_downgraded(entry, _read_all().get(item_key))
-                    _write_one(item_key, entry)
+                    prior = _read_all().get(item_key)
+                    _review_cache.keep_previous_if_downgraded(entry, prior)
+                    _write_one(item_key, _review_cache.keep_goal_board(entry, prior, ctx["config"].research_goals))
                     if entry.get("digest"):
+                        _review_failures.clear(item_key)
                         from zotero_summarizer.services.zotero.generated_notes import stage_current_digest
                         _set_job_progress(item_key, {"phase": "note", "phase_label": "Preparing note proposal…"})
                         stage_current_digest(item_key)

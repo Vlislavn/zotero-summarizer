@@ -317,7 +317,7 @@ def test_startup_without_background_does_not_touch_persisted_jobs_or_schedule_wo
 
     monkeypatch.setattr(lifecycle, "settings", lambda: Settings.load(project_root=tmp_path))
     monkeypatch.setattr(lifecycle, "setup_logging", lambda: None)
-    monkeypatch.setattr(lifecycle, "_load_config", lambda *a: SimpleNamespace())
+    monkeypatch.setattr(lifecycle, "_load_config", lambda *a: SimpleNamespace(today=SimpleNamespace(ranker="goal_cos_v1")))
     monkeypatch.setattr(readiness, "all_statuses", lambda: [])
     initialized = []
     for name in ("_init_models", "_init_database", "_init_metadata_clients", "_init_zotero"):

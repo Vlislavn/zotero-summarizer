@@ -9,6 +9,7 @@ import { CONNECTION_STAGES, connectionLabel, connectionTaskLabel, providerLabel 
 import { formatDuration, formatWhen, testRowFor, testVerdict, tidyReason } from '../../utils/stepModelStatus.js';
 import { Disclosure } from '../paper/review/primitives.jsx';
 import Button from '../ui/Button.jsx';
+import { REVIEW_FALLBACK, REVIEW_FALLBACK_LABEL } from './ConnectionUsage.jsx';
 
 const TONE = { ok: 'text-emerald-800', fail: 'text-rose-700', warn: 'text-amber-800', neutral: 'text-slate-600' };
 const MARK = { ok: '✓', fail: '✗', warn: '!', neutral: '–' };
@@ -34,13 +35,30 @@ function speedText(history) {
   return `Median ${formatDuration(history.median_seconds)} ${history.unit} · last success ${formatWhen(history.last_success_at)}`;
 }
 
-export default function StepModelsTable({ routing, test, testing = false, onChange, onTest, disabled, testDisabled, showFallback = false, summary = false }) {
+function FallbackRow({ routing, onChange, disabled }) {
+  const saved = routing[REVIEW_FALLBACK];
+  const provider = routing.providers?.find(p => p.name === saved?.provider);
+  return <li aria-label={REVIEW_FALLBACK_LABEL} className="py-3 min-w-0">
+    <div className="grid gap-x-4 gap-y-1 items-start md:grid-cols-[11rem_minmax(0,1fr)_minmax(0,1fr)_auto]">
+      <p className="text-sm font-medium">{REVIEW_FALLBACK_LABEL}</p>
+      <div className="min-w-0">
+        <p className="break-words text-sm">{saved?.model || 'Not set'}</p>
+        {provider && <p className="text-xs text-slate-600 [overflow-wrap:anywhere]">{connectionLabel(provider)}</p>}
+      </div>
+      <p className="text-xs text-slate-600">Only used if you switch to it on Today.</p>
+      {onChange && <div><Button className="min-h-11" variant="secondary" disabled={disabled} onClick={() => onChange(provider, REVIEW_FALLBACK)}
+        aria-label={`Change ${REVIEW_FALLBACK_LABEL}`}>Change</Button></div>}
+    </div>
+  </li>;
+}
+
+export default function StepModelsTable({ routing, test, testing = false, onChange, onTest, disabled, testDisabled, showDefault = false, summary = false }) {
   const [active, setActive] = useState(null);
   const reach = useQuery({ queryKey: ['llm-reachability'], queryFn: fetchProviderStatus, staleTime: 30_000, retry: false });
   const history = useQuery({ queryKey: ['llm-step-history'], queryFn: fetchStepHistory, staleTime: 30_000, retry: false });
   if (!routing) return null;
   const reachRows = reach.data?.stages || [];
-  const rows = (summary ? ['default'] : [...CONNECTION_STAGES, ...(showFallback ? ['default'] : [])]).map(target => {
+  const rows = (summary ? ['default'] : [...CONNECTION_STAGES, ...(showDefault ? ['default'] : [])]).map(target => {
     const selected = resolveStage(routing, target);
     return { target, selected, reachRow: reachRows.find(row => row.stage === target) || reachRows.find(row => row.provider === selected.provider?.name) };
   });
@@ -77,6 +95,7 @@ export default function StepModelsTable({ routing, test, testing = false, onChan
           </div>
         </li>;
       })}
+      {!summary && <FallbackRow routing={routing} onChange={onChange} disabled={disabled} />}
     </ul>
     {test?.current === false && <p role="status" className="text-sm text-amber-800">Test belongs to an older saved selection. Settings changed after it ran; test again.</p>}
     {(test?.ownership === 'unresolved' || test?.hold || test?.attempt?.hold) && <p role="status" className="text-sm text-amber-800">The request may still be running. Do not retry automatically; closing does not cancel it.</p>}

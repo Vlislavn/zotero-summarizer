@@ -18,7 +18,6 @@ from zotero_summarizer.services.triage.daily_select import (
     DailySlate,
     SlatePaper,
     assemble_daily_slate,
-    count_awaiting_unhandled,
 )
 from zotero_summarizer.storage import repositories as repo
 from tests._daily_select_helpers import (

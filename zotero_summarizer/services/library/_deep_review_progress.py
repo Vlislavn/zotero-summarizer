@@ -34,7 +34,6 @@ PHASE_LABELS: dict[str, str] = {
     "quality_rubric": "Scoring quality (rigor checks)",
     "quality_verify": "Checking the critical checks again",
     "quality_overstate": "Checking for overstated claims",
-    "goals": "Matching to your research goals",
     "note": "Saving the note to Zotero",
 }
 
@@ -48,7 +47,6 @@ _PHASE_MEDIANS: dict[str, float] = {
     "quality_rubric": 11.0,    # 3 self-consistency checks, run in parallel
     "quality_verify": 12.0,
     "quality_overstate": 5.0,  # thinking-off → fast
-    "goals": 20.0,             # per-goal summaries, parallel
     "note": 1.0,
 }
 _PHASE_ORDER = list(PHASE_LABELS)  # canonical order for ETA summation

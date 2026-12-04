@@ -63,6 +63,7 @@ class DaemonTickReport:
     skipped_processed_dedup: int = 0  # content dupes (different GUID / re-post)
     fatal_llm_error: bool = False  # an LLM endpoint/auth error that will recur
     elapsed_seconds: float = 0.0
+    scored: int = 0  # scored decisions, excluding dedup, unscorable and errors
 
     def as_dict(self) -> dict[str, Any]:
         return {**asdict(self), "elapsed_seconds": round(self.elapsed_seconds, 2)}

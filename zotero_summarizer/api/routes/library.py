@@ -20,6 +20,7 @@ from zotero_summarizer.models.paper_keys import validate_paper_item_key
 from zotero_summarizer.services.library import (
     deep_review,
     fulltext,
+    goal_board_job,
     paper_render,
     qa,
     reading_queue,
@@ -183,6 +184,16 @@ async def get_section_summaries(item_key: str) -> dict[str, Any]:
     """Paper-map one-liners, built on first open (idempotent): ``status`` is
     ``running`` until the background job finishes, then ``ready`` or ``unavailable``."""
     return await asyncio.to_thread(section_summaries_job.request, validate_paper_item_key(item_key))
+
+
+@router.get("/api/library/goal-board/{item_key}")
+async def get_goal_board_status(item_key: str) -> dict[str, str]:
+    return await asyncio.to_thread(goal_board_job.request, validate_paper_item_key(item_key))
+
+
+@router.post("/api/library/goal-board/{item_key}")
+async def start_goal_board(item_key: str) -> dict[str, str]:
+    return await asyncio.to_thread(goal_board_job.request, validate_paper_item_key(item_key), start=True)
 
 
 async def build_paper_render(item_key: str, req: PaperRenderBuildRequest) -> dict[str, Any]:

@@ -1,4 +1,4 @@
-"""Whether one usable (current or outdated-same-PDF) deep review earns a place in analyzed Today (pure).
+"""Whether one usable (current or outdated-same-PDF) deep review earns a place in analyzed Today.
 
 The review cache owns currentness; this module only reads already-usable
 projected entries. Eligibility needs every check: no single grade, verdict,
@@ -28,12 +28,11 @@ def _decision(eligible: bool, reason: str, priority: str | None = None,
 
 
 def recommendation(entry: dict[str, Any] | None) -> dict[str, Any]:
-    """``{eligible, reason, priority, consumption}``; the first failed check wins."""
+    """The first failed check wins; a quality flag in mark mode is only a note."""
     if entry is None:
         return _decision(False, "no_current_review")
     # The review-fleet package also imports feed selection while initializing.
-    # Resolve its pure policy only when evaluating a review, not at package load.
-    from zotero_summarizer.services.library.quality_gate import should_auto_hide
+    from zotero_summarizer.services.library.quality_gate import gate_policy, should_auto_hide
     from zotero_summarizer.services.library.review_eligibility import same_pdf_entry
     from zotero_summarizer.services.library.review_fleet.propose import propose_verdict
 
@@ -44,7 +43,10 @@ def recommendation(entry: dict[str, Any] | None) -> dict[str, Any]:
     quality = entry.get("quality") or {}
     if quality.get("basis") not in _ASSESSED:
         return _decision(False, "quality_not_assessed")
-    if should_auto_hide(relevance_score=None, quality=quality)[0]:
+    policy = gate_policy()
+    flagged, _ = should_auto_hide(relevance_score=None, quality=quality,
+                                  hide_grades=policy.hide_grades, hide_bands=policy.hide_bands)
+    if flagged and policy.mode == "hide":
         return _decision(False, "quality_excluded")
     # The standing-goal board is deliberately NOT a check here: measured against the
     # owner's verdicts it was at chance (AUC 0.50, speed/goal-gate.md) while excluding
@@ -54,4 +56,10 @@ def recommendation(entry: dict[str, Any] | None) -> dict[str, Any]:
     if priority == "dont_read":
         return _decision(False, "dont_read")
     read = str((entry.get("digest") or {}).get("read_decision") or "")
-    return _decision(True, "eligible", priority, _CONSUMPTION.get(read))
+    decision = _decision(True, "eligible", priority, _CONSUMPTION.get(read))
+    if flagged:
+        decision["quality_flag"] = {
+            "grade": str(quality.get("grade") or "").strip().upper(),
+            "band": str(quality.get("quality_band") or "").strip().lower(),
+        }
+    return decision

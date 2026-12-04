@@ -15,6 +15,7 @@ from zotero_summarizer.models.providers import (
     ProviderConfig,
     ProviderType,
 )
+from zotero_summarizer.settings import DEFAULT_TODAY_RANKER, TodayRanker
 
 
 MIN_MAP_CHUNK_CHARS = 1000
@@ -140,6 +141,7 @@ class QualityReviewConfig(BaseModel):
     # are already in Zotero at this point (daily selection materialized them), so
     # their PDFs are fetchable. 0 disables. See services/triage/feeds/_tick.py.
     auto_on_tick_k: int = Field(default=10, ge=0, le=20)
+    failure_retry_hours: float = Field(default=6, ge=0, allow_inf_nan=False)
     # How many of the TOP Today feed papers (by composite rank) also get the full,
     # paper brief (presentation HTML / audit JSON / figures) per daemon tick —
     # built in-place from the already-cached in-place review + cached PDF (no extra LLM),
@@ -257,23 +259,11 @@ class QualityReviewConfig(BaseModel):
     map_chunk_chars: int = Field(
         default=8000, ge=MIN_MAP_CHUNK_CHARS
     )  # chunk size for the map_reduce map step
-    # Auto QUALITY GATE (precision mode) — quality as a HARD filter, not an additive
-    # bonus. A bad-quality paper on-topic is hidden (dont_read, source=auto_quality,
-    # one-tap reversible) even if goal-matched; match stays the ranker among survivors.
-    # Two cascaded layers: L1 = the feed-stage LLM's relevance_score floor (abstract-
-    # based, 99% coverage); L2 = the deep-review grade/band (full-text, top-K). ON by
-    # default (the user's explicit precision-mode ask); set false to disable. Fires on
-    # the triage tick (whole surface) + per deep-review settle. See
-    # services/library/quality_gate.py. Env overrides below.
+    # Tick-only opt-out and abstract relevance floor (used for hiding only in hide mode).
     auto_quality_gate: bool = Field(default=True)
-    # L1 floor: a relevance_score <= this is hidden (1-5 scale; 2 = only the clearest
-    # misses). Conservative — hides ~2% of shown rows; raise to hide more.
     auto_quality_llm_floor: int = Field(default=2, ge=1, le=4)
-    # L2 hide-set: deep-review grades (A/B/C/D) that trigger a hide. Default {D} only
-    # (the full-text "bad quality" verdict); C is borderline and left for the human.
+    # Full-text gate: a listed grade, or a listed band together with grade C.
     auto_quality_hide_grades: tuple[str, ...] = Field(default=("D",))
-    # L2 hide-set: quality bands that trigger a hide. Default {flag} (the weakest band);
-    # `uncertain`/`neutral` are NOT hidden (they already cut the fleet confidence).
     auto_quality_hide_bands: tuple[str, ...] = Field(default=("flag",))
 
     @field_validator("chunk_strategy")
@@ -350,6 +340,28 @@ class ClassifierGateConfig(BaseModel):
         return cleaned
 
 
+class EvidencePassConfig(BaseModel):
+    enabled: bool = False
+    allow_cloud: bool = False
+    max_per_run: int = Field(default=60, ge=0)
+    max_per_day: int = Field(default=300, ge=0)
+    max_usd_per_day: float = Field(default=1.00, ge=0, allow_inf_nan=False)
+    per_paper_deadline_secs: float = Field(default=90, gt=0, allow_inf_nan=False)
+
+
+class QualityGateConfig(BaseModel):
+    mode: Literal["mark", "hide"] = "mark"
+
+
+class TodayConfig(BaseModel):
+    ranker: TodayRanker = DEFAULT_TODAY_RANKER
+
+    @field_validator("ranker", mode="before")
+    @classmethod
+    def _strip_ranker(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
+
+
 class GoalsConfig(BaseModel):
     research_goals: List[str] = Field(default_factory=list)
     triage_criteria: List[str] = Field(default_factory=list)
@@ -383,6 +395,9 @@ class GoalsConfig(BaseModel):
         default_factory=RecoverAbstractConfig
     )
     quality_review: QualityReviewConfig = Field(default_factory=QualityReviewConfig)
+    quality_gate: QualityGateConfig = Field(default_factory=QualityGateConfig)
+    today: TodayConfig = Field(default_factory=TodayConfig)
+    evidence_pass: EvidencePassConfig = Field(default_factory=EvidencePassConfig)
     classifier_gate: ClassifierGateConfig = Field(default_factory=ClassifierGateConfig)
     university_access: UniversityAccessConfig = Field(
         default_factory=UniversityAccessConfig
@@ -448,7 +463,7 @@ class GoalsConfig(BaseModel):
 # ``GoalsConfig`` is system-owned — a validated code default, refined per-user by
 # ``data/calibration.json`` and overridable via ``ZS_*`` env vars (see
 # ``services/config_overrides.py``). ``write_user_config`` persists ONLY these keys
-# to ``goals.yaml`` so the file stays intent-only; the rest fall back to defaults.
+# plus selected operational fields (including the existing hand-authored ``today`` section).
 USER_OWNED_KEYS: frozenset[str] = frozenset(
     {
         "research_goals",

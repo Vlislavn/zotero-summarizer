@@ -8,17 +8,33 @@ not note bodies; one `alias_resolver` per request serves all members (a per-memb
 
 `today_exposure` is the owner-approved, local-only record of Today exposure in
 `Settings.today_exposure_log_dir` (`data/today-exposure/<local day>.jsonl`, `run_log` NDJSON,
-envelope `ts/event/schema(2)/git_commit/ranker` — the Today ranker id, see `daily_select/README.md`): `today_slate` (one per `GET /api/daily`:
+envelope `ts/event/schema(2)/git_commit/ranker` — the same startup ranker id used by [Today selection](daily_select/README.md)): `today_slate` (one per `GET /api/daily`:
 `slate_id` — adopted as the browser visit id —, local `day`, policy, `gate_sha`,
-`goals_hash`, `k`, `pool_size`, members in display order with role, `exploration`
+`goals_hash`, `k`, `pool_size`, the ordered pool snapshot (active, overflow, pending) with role, `exploration`
 + `pool`, priority/reason and scores), `today_event` (browser `card_shown`,
 `card_dwell`, `open_review`, `open_link`; `POST /api/daily/events`) and `note_saved`
 (length only). It is a separate file because the feedback-analysis reader treats every
 interaction-log line as a decision; Add/Trash/verdicts stay in the interaction log and
 join by `item_key` + `ts`. Ids, scores, enums and durations only. `ZS_TODAY_EXPOSURE_LOG=0`
 writes nothing and disables exploration (the per-day limit is counted from this log).
+`interleave_v1` adds `team` only to `today_slate.members`: `A`/`B` for credited
+pending picks, `both` for shared picks or undrafted cards, and `none` for uncredited
+pending cards. Join actual `card_shown` events by `(slate_id, item_id)`; the browser
+never sends or sees the team.
 `explored_today(day)` reads back the exploration items already shown that local day
 (only that day's file). Write failures are logged and dropped; malformed lines are skipped.
+
+`gate_audit` is a separate blind spot-check. The first draw can use the prior
+seven days; later draws use newly processed rows within seven days, enrolling
+stable feed keys once so the estimates do not count overlapping windows twice.
+Quotas are 5/3/2 for descending score bands; short strata are not filled from
+other bands. The summary weights rated rejects by inverse draw probability,
+reports out-of-band and already-labelled rejects separately, and shows explicit
+kept-label coverage. The labelled-kept proxy recall holds the observed kept
+count fixed; its stratified bootstrap is approximate and assumes representative
+responses within bands. The API withholds the recall and interval before 200
+ratings, with zero observed wanted rejects, or when the interval is degenerate. Neither unlabelled kept papers nor
+uncovered rejects are inferred. This does not change the gate or shortlist.
 
 `today_preparation` keeps up to 20 eligible-or-pending candidates analyzed ahead
 of Today. `plan` walks the top 60 of `daily_select.ranked_unhandled_candidates`
@@ -28,13 +44,36 @@ keys. `start` runs one background thread per process (`_flight.FlightLatch`), on
 paper at a time: headless acquisition (`allow_headed_fallback=False`; browser only
 when `university_access.headless`), then the existing `deep_review` worker (started `background=True`: it queues behind any review the owner asks for and never takes the last pool slot) with a
 `pdf_overrides` path (`AcquireResult.as_override()`), or a `needs_pdf` placeholder when nothing (or only a web page)
-was found. A failing key is not retried in the same process. It runs in whichever
-process ticks (the API's triage button or `feeds serve`); a one-shot `feeds tick`
-exits after at most the paper in flight. `status` derives `ready`/`left` from the
-cache, skipping keys that failed in this process (not counted as «still being analyzed»); `running` is process-local. Ranking only orders the work; `daily_select`
+was found. Preparation skips matching deterministic source rejections during the
+configured cooldown, across runs and restarts. Other failures remain eligible;
+the last run's diagnostics are kept in process only for status and batch Retry.
+Preparation runs in whichever process ticks (the API's triage button or `feeds serve`);
+a one-shot `feeds tick` exits after at most the paper in flight. `status` derives
+`ready`/`left` from the cache, excluding cooling-down keys from `left`, and reports
+failures in the top 60. `failure_status` supplies the backlog poll with `running`,
+`failed`, `reason`, `provider`, `progress`, and the active `review_failures` map
+for feed cards without reading the plan or review cache. The worker snapshots the current paper's position, title, start time
+and mean duration of completed attempts in this run. The poll reads the step label
+from the existing in-memory deep-review status; no current paper means null progress. Provider
+errors reuse the deep-review recovery text and configured model/host, including
+metadata for the saved fallback if set, never raw job errors. Explicit retry uses
+the same latch and run limit and considers only this process's previously failed
+keys, not unattempted or newly outdated papers. Ranking only orders the work; `daily_select`
 decides what Today shows. One `GET /api/daily` runs inside `runtime.request_memo`:
 review currentness (`deep_review.current_reviews`) and the filtered unhandled pool
 are computed once and shared by the slate, `status` and the header count.
+
+`today_evidence.py` walks the analyzed slate's visible order, including both tails,
+independently of preparation. A process latch and DB-scoped file lock keep one
+serial worker across HTTP and daemon triggers. The cache-only batch uses stable
+feed keys and the same triage DB; it does not rank or log a new visit. Today evidence
+responses add `asked` to Jev facts, even from older cache rows, with no cache write
+or recheck. The worker checks PDF text without inference, then optionally permits hosted Jev.
+`unavailable` can mean the hosted check could not finish; `coverage` still reports whether the worker read
+PDF text. The worker reserves
+paper attempts before acquisition and spend before each ask/confirmation; a spent
+or uncertain submission is not silently retried for the same feed revision.
+A later trigger can resume a capped tail. No review, grade, Add or label writes.
 
 Daily selection now ranks candidates without putting them into Zotero.
 `daily_actions` resolves its target collection with `services.zotero.collections.resolve_collection_name` (unknown key → 400 `invalid_collection`) and checks current full-text review eligibility before any Add
@@ -69,8 +108,8 @@ Zotero feedItems ─feeds.run_daemon_tick→ gate(model) ─reject──> droppe
 survivor from embeddings + prestige with **no per-item LLM call** — fast,
 memory-safe, GPU-accelerated. Rows are written `triaged_pending` + marked read
 (`review_mode=False`). This scoring phase does not perform full-text analysis;
-the separate bounded `today_preparation` pass runs after a tick only when
-`quality_review.auto_on_tick_k > 0`, and once ~30 s after server startup (`today_preparation.schedule_on_startup`,
+the separate bounded `today_preparation` pass can start after a daemon tick or
+once after a drain only when `quality_review.auto_on_tick_k > 0`, and once ~30 s after server startup (`today_preparation.schedule_on_startup`,
 because `serve` runs no tick loop; same latch, a no-op when Today already has its target ready). Explicit per-paper Deep Review remains available.
 **Fail-fast precondition:** the gate-only drain MANDATORILY needs a live
 classifier gate, so the `POST /api/daily/triage-backlog` route calls
@@ -79,9 +118,16 @@ classifier gate, so the `POST /api/daily/triage-backlog` route calls
 reason instead of starting a doomed background spin that re-fetches the same batch
 forever (the 2026-06-16 bug). `_drain_worker` repeats the check as defence-in-depth
 and its exception boundary now `LOGGER.exception`s, so a drain failure is never
-swallowed unlogged again. `triage_backlog.status()` exposes `gate_reject_rate` /
-`gate_onward` so the Today banner can show "filtered X% by the ML gate". Concurrency for the
-remaining LLM work (legacy drain / live daemon) is provider-aware: **1 for a
+swallowed unlogged again. `triage_backlog.status()` exposes `gate_reject_rate`,
+`gate_onward`, current phase, step, elapsed whole seconds and completed scoring
+decisions. `queued` is the first pick's unread
+snapshot (null if any feed query hit its cap); duplicates, unscorable rows and failed
+attempts can make `scored` lower than that snapshot. A drain refreshes RSS only on
+its first batch, runs Today work once after scoring (even with no unread, since it
+can work on existing papers), and skips the slate rescore only if it added no
+pending rows and the same project and gate SHA have a successful default rescore
+in this process. Manual and gate-install rescores still run unconditionally.
+Concurrency for the remaining LLM work (legacy drain / live daemon) is provider-aware: **1 for a
 local model**, the configured `TRIAGE_JOB_CONCURRENCY` for a remote one
 (`services.llm.concurrency.effective_llm_concurrency`).
 
@@ -147,6 +193,12 @@ conclusion, so the gate/goal_sim see a partial abstract for PubMed picks.
 Deferred upgrade if this hurts ranking: a PMID→efetch abstract backfill in
 `integrations/` called before the gate. See
 [RSS subscriptions](../../../docs/features.md#rss-subscriptions).
+
+The Today evidence worker journals rules and all Jev checklist outcomes in the
+[local model journal](../../model_journal.md). This does not change the
+confirmed-only Jev facts saved for cards. Fresh fetches used to establish
+anonymous cloud eligibility are staged in a per-paper temporary directory,
+removed on normal or exception exit; separate shared-cache routes are unchanged.
 
 Today Add reuses a copied deep-review PDF when present, otherwise runs the non-interactive OA acquisition chain; its response separates item materialization from typed per-paper attachment outcomes.
 

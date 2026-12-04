@@ -115,7 +115,9 @@ structural ownership after native editors discard HTML comments.
 
 A completed review is published before its generated-note proposal is staged,
 using that exact current publication revision under the existing cache lock.
-Staging uses `generated_notes.stage_current_digest` directly; the unconsumed
+Staging uses `generated_notes.stage_current_digest` directly. A goal-board update
+refreshes only an existing, unapproved preview of the replaced review for the
+same native target; it neither creates a first proposal nor writes to Zotero. The unconsumed
 compatibility digest-note entry is removed, not aliased. It is app-queue work only,
 never a native-write receipt. A queue failure
 preserves the independently accepted review but leaves the worker in error;

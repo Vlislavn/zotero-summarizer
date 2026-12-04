@@ -117,11 +117,12 @@ def write_config_atomic(config_path: Path, payload: dict[str, Any]) -> None:
 
 
 def write_user_config(config_path: Path, config: GoalsConfig) -> None:
-    """Persist ONLY the user-owned keys (intent + LLM connection + university access)
-    to goals.yaml, plus the few ``USER_KNOBS`` fields when non-default. System-owned sections (corpus, prestige, quality_review, gate, …)
-    are NEVER written — they stay validated code defaults, refined by calibration and
-    ``ZS_*`` env. ``university_access`` is written only when non-default (off → omitted)
-    so an unused section never clutters the file. See ``models.config.USER_OWNED_KEYS``."""
+    """Persist user-owned keys and non-default ``USER_KNOBS`` to goals.yaml.
+
+    Preserve any hand-authored ``today`` section from disk, never from effective
+    config: an env override or unrelated Settings edit must not change it.
+    ``university_access`` is written only when non-default (off → omitted).
+    """
     full = config.model_dump(mode="json")
     lean = config.model_dump(mode="json", exclude_defaults=True)
     payload = {
@@ -133,4 +134,10 @@ def write_user_config(config_path: Path, config: GoalsConfig) -> None:
         knobs = {name: lean[section][name] for name in names if name in lean.get(section, {})}
         if knobs:
             payload[section] = knobs
+    try:
+        previous = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, yaml.YAMLError):
+        previous = None
+    if isinstance(previous, dict) and "today" in previous:
+        payload["today"] = previous["today"]
     write_config_atomic(config_path, payload)

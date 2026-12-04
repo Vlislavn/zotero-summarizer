@@ -16,7 +16,7 @@ from typing import Any
 
 from zotero_summarizer.api.errors import APIError
 from zotero_summarizer.services._common import settings, state
-from zotero_summarizer.services._io import now_iso_z
+from zotero_summarizer.services._io import now_iso_z, write_json_atomic
 from zotero_summarizer.services.library import (
     _paper_read_brief,
     _paper_docling,
@@ -97,11 +97,7 @@ def _read_state(item_key: str) -> dict[str, Any] | None:
 
 
 def _write_state(item_key: str, payload: dict[str, Any]) -> dict[str, Any]:
-    path = _state_path(item_key)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(path)
+    write_json_atomic(_state_path(item_key), payload, indent=2)
     return payload
 
 

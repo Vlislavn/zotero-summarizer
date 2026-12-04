@@ -71,7 +71,7 @@ source tasks open with `?task=`; the old Settings hashes resolve through `LEGACY
   empty). Members do NOT refetch on window focus, so returning from another app never flips
   the cards to "Status not current". The members result is kept 5 min (`gcTime`), so a return to
   Today renders it at once and revalidates on mount; only a first load or an invalidated entry
-  (verdict/review finished elsewhere) shows "Checking…"/disabled until the reply. After our own action/decision the hook `refetchQueries` (not `invalidateQueries`), and `fresh` = retained data ∧ not invalidated ∧ not paused ∧ last refetch not failed, so cards stay selectable during that refetch. When the fetch is paused (browser offline) or its refetch failed with retained, non-invalidated facts, `useTodayVisit` also returns `staleReason` (`'offline'` | `'unavailable'`): `memberPresentation(member, fresh, staleReason)` keeps the card text and appends «Offline: showing the last known status.» or «Status unavailable: showing the last known status.», while checkboxes and decision pills stay disabled (`fresh` is still false; nothing is queued for later). No facts → «Loading this paper…»; an invalidated cache stays «Updating status…» until its refetch succeeds. A review already seen stays ready during that refresh (`reviewReady`); the "needs a review" hint needs `reviewKnown`.
+  (verdict/review finished elsewhere) shows "Checking…"/disabled until the reply. After our own action/decision the hook `refetchQueries` (not `invalidateQueries`), and `fresh` = retained data ∧ not invalidated ∧ not paused ∧ last refetch not failed, so cards stay selectable during that refetch. When the fetch is paused (browser offline) or its refetch failed with retained, non-invalidated facts, `useTodayVisit` also returns `staleReason` (`'offline'` | `'unavailable'`): `memberPresentation(member, fresh, staleReason)` keeps the card text and appends «Offline: showing the last known status.» or «Status unavailable: showing the last known status.», while checkboxes and decision pills stay disabled (`fresh` is still false; nothing is queued for later). No facts → «Loading this paper…»; an invalidated cache stays «Updating status…» until its refetch succeeds. A review already seen stays ready during that refresh (`reviewReady`); the per-card Add readiness note needs `reviewKnown`.
   A verdict saved on the paper page opened from Today is written into the retained visit and the cached members reply at once (`finishTodayReviewAction`), so a decided card is already gone on return; a skip of a feed-only paper (`feed:…`) does not call reject-tag.
 - Decided card (#206, `utils/todayVisit.js` `memberDecided`/`leaves`): a decided member stays in the retained visit (identity, carry,
   banner) but renders no card unless something needs attention (failed action, read-marking or note error, Retry); when every paper
@@ -79,7 +79,7 @@ source tasks open with `?task=`; the old Settings hashes resolve through `LEGACY
 - `hooks/useTodayDecisionToast.js`: one Undo toast per Today decision (8 s, `components/library/UndoToast.jsx` with the chip set for
   the decision — optional `chips` prop, default the Not-interested set; positive set for must/should/could). `UndoToast` also has an
   `info` kind (Dismiss only).
-- A positive Today pill also adds the paper to Zotero (#207, server-side; one attempt per decision, a reasons-only re-submit
+- A positive Today pill on a review-ready paper also adds it to Zotero (#207, server-side; one attempt per decision, a reasons-only re-submit
   attempts none). The hook reads the reply: a parked Add (`add_status` `zotero_pending`/`zotero_unavailable`) or an error puts a note
   under the toast, the banner follows the refreshed member facts. Undo withdraws only the decision, never deletes a Zotero item: when the
   reply has `item_stays_in_zotero` an `info` toast says «Decision withdrawn. “Title” stays in Zotero.»
@@ -88,42 +88,75 @@ source tasks open with `?task=`; the old Settings hashes resolve through `LEGACY
   review: Apply approved → Zotero; it does not block **New shortlist**) — the link lives in the banner, not on a card. Only
   `memberInFlight` members (an unanswered action, a pending note) are polled every 3 s; parked ones are not. Undo clears the carried review
   action and the server releases the parked Add (`released_pending_add`; the reserved `planned_zotero_key` stays as the no-replay guard), so the row returns to the shortlist.
+- Today’s collapsed **Spot-check** opens a separate blind draw of up to ten
+  rejected papers. `GateAudit.jsx` uses neutral `PaperCard` layout with the
+  source and abstract, rating pills and progress. No score, Add, review launch,
+  selection, bulk action, member status or Today exposure is attached to these
+  cards. Ratings use the existing verdict API with `surface: 'gate_audit'`.
+- Today’s opt-in saved-paper ranking changes only the expanded ordering explanation, not
+  the closest-goal line. The blend score is not shown.
+- A reviewed Today card with `recommendation.quality_flag` uses its existing
+  rigor chip to show “Quality flag: D” (or C), with no effect on the reading tier
+  or controls. Retained cards use the refreshed member flag with the live grade.
 - Today per-card decision (#37): `PaperCard` shows the must/should/could/Not interested pills; the decision posts to `POST /api/daily/verdict` (undo: `/verdict/undo`)
   and the saved verdict comes back in the member facts. The bulk Add / Not interested bar appears only
-  once ≥1 card is ticked (no always-on 210 px toolbar). **Owner decision (supersedes "keep
-  `require_review` current-only"):** must/should/could (and bulk Add) still require a full-text
-  review, but a current **or** outdated-same-PDF review now counts — the `require_review`
-  service gate guards a write to the owner's real Zotero, so it is KEPT; an outdated-but-valid
-  review keeps the card recommended with a “review outdated” badge and enabled buttons, while a
-  missing/invalid/`pdf_changed` review still shows the "needs a review first — Generate" note,
-  and Not interested is always available.
+  once ≥1 card is ticked (no always-on 210 px toolbar). **Q-21:** pending cards also allow
+  must/should/could and say the decision saves without adding to Zotero. No Add is queued.
+  Bulk Add still requires a usable full-text review (current or outdated for the same PDF).
+  An outdated-but-valid review keeps the card recommended with a “review outdated” badge.
   Reason chips (in the toast) are never pre-ticked and are captured per item, never in a batch.
 - Card on Today + paper page (#98, redesigned #124, English + terse TL;DR #127): `components/card/PaperFactsCard.jsx`
   (+ `AiSummary.jsx`, `FactStrip.jsx`, pure `cardModel.js`, `api/cardApi.js`) renders `GET /api/card/{key}` under the
-  title. Order: **AI TL;DR** → **fact icon row** → one quiet who-is-behind line. The TL;DR is ≤4 labelled one-line
+  title for the paper page and analyzed Today cards. Order: **AI TL;DR** → **evidence** → one quiet
+  who-is-behind line. The TL;DR is ≤4 labelled one-line
   bullets (`New` / `Take` / `Caveat`; `card.ai.bullets`, never prose — a card without `bullets` is treated as
   not generated) in a label column + text; the `Caveat` label is ochre. The server's `Code` bullet is not shown (#308: it
   repeated the code mark). On the paper page, where a review exists, a last `Not found` line (`cardModel.notFoundLine`)
   names what is absent in the card facts AND answered "no" in the review checklist (`quality.rubric`); Today cards have no such line. Facts are 10 small icons + the code mark from the shared
   inline-SVG set `components/ui/Icon.jsx` (lucide-style, stroke 1.5): *Published* (prompts, protocol, judge-vs-human,
   contracts, data) | *Method* (baselines, ablation, uncertainty, external validation, reproducibility) | the GitHub mark
-  with a ✓/✗ dot (a link when the repo exists). The row shows **only the facts that were found** (#231), in that
-  order; with none it is one quiet line («Code, data, method: full text not read» / «… nothing found»), never empty
-  circles. Present = Forest on Mint, absent = faint outline, unknown (no full text read) = dashed circle; each has an
-  English `aria-label`+`title`, and the legend in the card's single “more” keeps all 11 with their state + words. With no TL;DR the row reads «AI TL;DR» + «Generate AI TL;DR»; the first use shows
+  with a ✓/✗ dot. On the paper page the row shows only found facts; the card’s “more” has the full legend.
+  On Today all 11 icons and the legend are always visible: green = literal match, amber ring with an `AI`
+  badge = AI-found, faint = not found, dashed = unknown (full text not read or the fact was not checked).
+  A square marks a review-only positive, not a literal match. The checked line counts AI-found and literal
+  matches separately. If a check stopped after reading PDF text, the card says "Checked by rules only"
+  with the reason; "Full text unavailable" means no text was read. `useTodayEvidence` keeps per-key results
+  separate from triage counters and rereads any still-queued/running keys once after the run goes idle.
+  Tap a 44 px icon button or activate it with the keyboard to read its label, the criterion
+  question (`asked`) and quote for an AI result, or the repository link when supplied. With no TL;DR the row reads
+  «AI TL;DR» + «Generate AI TL;DR»; the first use shows
   ONE consent line («The paper text will be sent to an external model (<provider>) to make the AI TL;DR. Allow?»,
   posts the GET's `boundary.token`), later taps generate at once (`POST /api/card/{key}/generate`). The fetch is
   additive and fail-soft; unavailability reasons (`cardModel.js` `AI_REASON_MESSAGE`) use the backend's keys
   (`call_cap`, `daily_token_cap`, `circuit_open`, …).
 - Today header line «N papers waiting for Zotero sync» (`components/today/ZoteroSyncLine.jsx`): reads `stats.unsynced_items` of `GET /api/zotero/status`; shown only when N>0, silent on error or a missing key, re-read after an Add finishes. Not the app's own pending Zotero exports.
-- Today "Not reviewed yet (N)" shelf: `components/today/NotReviewedShelf.jsx` under the cards, fed by the
-  `unreviewed` field of `/api/daily` kept in the retained visit (`todayVisit.js`). One tap row per paper
-  (title, source, ≤2 why chips, cached TL;DR bullets) → `/paper/<key>`; no verdict/Add controls.
+- Today retains up to 15 active status/bulk members plus an ordered browse snapshot. `TodayCardList`
+  reuses `PaperCard` throughout. Analyzed papers come first; pending cards have the same verdict row,
+  a «Not analyzed yet» pill, cached TL;DR or Generate, and the same evidence panel as analyzed cards.
+  Pending cards make no per-card fetch on mount and are never bulk Add targets.
+  `components/today/useTodayEvidence.js` seeds from the `GET /api/daily` response and reads the cache-only
+  `/api/daily/evidence?keys=…` in bounded batches for the frozen pool when the run is active and the tab
+  is visible and online. On a retained reload, existing triage status can discover an active run without
+  selecting papers again. Facts are joined by stable feed key; analyzed cards prefer their review checklist
+  and known card facts. The header uses
+  the server’s pinned run counts, not a count of the cards currently displayed. Batch updates use a separate
+  React Query entry, not the saved shortlist; they do not select, reorder, or re-log cards. Their title preserves the
+  paper-page auto-run link and opt-in. The count and expandable funnel describe the most recent selection;
+  **Show 15 more** reveals that snapshot in place. Older unhandled papers are fetched on demand and
+  kept only in the current app session, not serialized to browser storage.
+  Rank, goal (when recorded), source, and age explain each card. **New shortlist** picks up finished reviews
+  and their tier if eligible; revealing more or reviewing a paper does not reorder the retained visit.
 - Today page (#124): one ≤760 px reading column (the cards are a one-at-a-time cull queue, so no master/list);
   header = title + ONE Forest **New shortlist** + **More** (Refresh status, Triage backlog, Article selection,
-  RSS sources, Telegram today; it opens by itself while triage runs or fails). Card order: pills + quiet *Source ↗* → headline (a link to the full review at
-  `/paper/<key>`, feed or Zotero key) → AI TL;DR + icons + who → ONE why line → verdict buttons → “more” (authors, venue,
-  abstract, icon legend, selection details). Verdict tints (`decisionVocab.js` `DECISION_TINT`): must Forest solid,
+  RSS sources, Telegram today; it opens by itself while triage runs or fails). `useTriageBacklog`
+  polls the current step, elapsed time and scored count (with an unread total only when known);
+  `TodayMoreMenu` announces step changes without announcing every timer update.
+  A pending card with an active source rejection keeps **Not analyzed yet** and
+  shows the short reason below the title. Its paper link leaves generation to the
+  existing explicit button, rather than auto-running on open.
+  Card order: pills + quiet *Source ↗* → headline (a link to the full review at
+  `/paper/<key>`, feed or Zotero key) → AI TL;DR + evidence panel + who → ONE why line → verdict buttons → “more”
+  (authors, venue, abstract, selection details). Verdict tints (`decisionVocab.js` `DECISION_TINT`): must Forest solid,
   should Sage, could Mint, Not interested hairline outline; the chosen one shows ✓ + Forest border. Buttons are compact
   content-sized pills grouped left (`DECISION_BTN`: 40 px on phones with a 44 px tap target via an invisible
   `::before`, 32 px on desktop) — the same look on the paper-page sticky bar and the rail's `VerdictPanel` edit row. Loading shows card skeletons.
@@ -145,8 +178,10 @@ source tasks open with `?task=`; the old Settings hashes resolve through `LEGACY
   and one-tap reason chips as Today; a resting verdict reads `Yours:`/`Auto:` by its `source`.
   Auto deep review on open is opt-in: `useDeepReviewRunner` only auto-fires when
   `GET /api/paper/prefs` reports `auto_review:true` (`ZS_PAPER_AUTO_REVIEW`, default OFF).
-  `usePaperReview` fetches `review-detail` once per open. Related-in-library sits below the
-  abstract, collapsed.
+  `usePaperReview` fetches `review-detail` once per open. The **Goal board** fold offers
+  **Show goal board** only on a reviewed paper without a board. It starts a goal-only job,
+  reports progress or failure in place, and refreshes the detail when ready. Related-in-library
+  sits below the abstract, collapsed.
 - Paper page layout (#125): the whole page is a centred `max-w-[76rem]` frame (TOC / reading column / rail),
   with one ≤68ch reading column inside it. Order: title/authors/links →
   ONE at-a-glance card (#308, `review/Recommendation.jsx`, the same on the paper page, the Library detail and

@@ -1,3 +1,4 @@
+import { feedLabel } from '../../utils/feedText.js';
 import { Disclosure } from '../paper/review/primitives.jsx';
 import { CHIP_TONE, gradeTone, letterMuted, mutedReason, qualityBasis } from '../paper/review/tones.js';
 
@@ -10,6 +11,7 @@ const RANK_BASIS = {
   relevance_goal_citation: 'Relevance, goals and known citations',
   quality_first: 'Quality-led cohort key',
   goal_cos: 'Similarity to your goal text',
+  goal_lib: 'Similarity to your goals and saved papers',
 };
 const PICKER_BASIS = {
   model_adjusted: 'Model-role key with the recorded quality adjustment',
@@ -38,12 +40,19 @@ function whyWord(reason) {
   return senior ? `senior authors (h-index ${senior[1]})` : WHY_WORD[reason];
 }
 
-function selectionLine(paper, selectionPolicy, blinded) {
+function selectionLine(paper, selectionPolicy, blinded, poolTotal) {
   if (blinded) return 'Reasons hidden to keep the selection blind.';
   // goals.yaml entries may carry stray quotes/commas; display-trim only.
   const goal = paper.selection_evidence?.rank?.goal?.replace(/^[\s"'“”«»]+|[\s"'“”«»,;]+$/g, '');
   if (selectionPolicy === ANALYZED) {
-    return goal ? `Close to your goal “${goal}”` : 'Selected from your reviewed papers';
+    const age = paper.age_days === 0 ? 'today' : paper.age_days === 1 ? '1 day ago'
+      : Number.isInteger(paper.age_days) ? `${paper.age_days} days ago` : null;
+    const match = paper.why?.find(reason => GOAL_WHY.has(reason));
+    const matchText = goal && Number.isFinite(paper.goal_sim)
+      ? `${match === 'Strong goal match' ? 'Strong goal match' : 'Closest goal'}: “${goal}”` : null;
+    return [paper.pool_position && poolTotal && `#${paper.pool_position} of ${poolTotal}`, matchText,
+      paper.feed_name && feedLabel(paper.feed_name), age].filter(Boolean).join(' · ')
+      || (paper.role === 'unreviewed' ? 'Waiting for analysis' : 'Selected from your reviewed papers');
   }
   const selection = paper.selection_evidence?.selection;
   if (!PICKER_BASIS[selection?.basis]) return 'Selection reasons not recorded';
@@ -68,9 +77,11 @@ function reviewPresentation(paper) {
     if (review.digest_usable === true) {
       const current = review.quality_origin === 'current_entry';
       const greyA = current && letterMuted(grade, band) ? `Grey A: checklist only — ${mutedReason(band)}.` : '';
+      const flag = paper.recommendation?.quality_flag;
+      const rigor = flag ? `Quality flag: ${flag.grade}` : `Rigor ${grade}`;
       return {
-        text: grade && current ? `Rigor ${[grade, qualityBasis(paper.quality)].filter(Boolean).join(' · ')}` : null,
-        tone: current ? gradeTone(grade, band) : 'slate', title: greyA,
+        text: grade && current ? [rigor, qualityBasis(paper.quality)].filter(Boolean).join(' · ') : null,
+        tone: flag && current ? 'amber' : current ? gradeTone(grade, band) : 'slate', title: greyA,
         detail: ['A current usable review matched. Its AI assessment is not independent scientific validation.', greyA].filter(Boolean).join(' '),
       };
     }
@@ -95,9 +106,14 @@ function reviewPresentation(paper) {
 
 function roleReason(paper, selectionPolicy) {
   if (selectionPolicy === ANALYZED) {
-    return paper.role === 'exploration'
-      ? 'Random check from just below the bar; flagged quality.'
-      : 'Has a usable full-text review and passes the quality screen. Ordered by reading priority, then goal similarity.';
+    const usesLibrary = paper.selection_evidence?.rank?.basis === 'goal_lib';
+    if (paper.role === 'unreviewed') return usesLibrary
+      ? 'After papers with a review, ordered by similarity to your goals and saved papers.'
+      : 'After papers with a review, ordered by goal similarity when recorded.';
+    if (paper.role === 'exploration') return 'Random check from just below the bar; flagged quality.';
+    return usesLibrary
+      ? 'Has a usable full-text review. Ordered by reading priority, then similarity to your goals and saved papers.'
+      : 'Has a usable full-text review. Ordered by reading priority, then goal similarity.';
   }
   const selection = paper.selection_evidence?.selection;
   if (!PICKER_BASIS[selection?.basis]) return 'Selection details were not recorded for this card.';
@@ -152,8 +168,10 @@ function evidenceView({ paper, selectionPolicy, currentStatus, retained = false 
   const blinded = selectionPolicy === 'interleave' || evidence?.mode === 'interleave'
     || evidence?.basis === 'unavailable_blinded';
   const observed = retained ? { ...paper, quality: currentStatus?.quality, review_ready: currentStatus?.review_ready,
+    recommendation: currentStatus?.recommendation,
     selection_evidence: { review: currentStatus?.review_evidence } } : paper;
-  const review = blinded ? { text: 'Review evidence: unavailable (blinded selection)', tone: 'slate' }
+  const review = paper.role === 'unreviewed' ? { text: 'Rigor: not assessed', tone: 'slate' }
+    : blinded ? { text: 'Review evidence: unavailable (blinded selection)', tone: 'slate' }
     : retained && !currentStatus?.available
       ? { text: 'Updating review status…', tone: 'slate', detail: 'Use Refresh status (under More) if this stays. The reasons below were recorded when the shortlist was made.' }
       : reviewPresentation(observed);
@@ -169,7 +187,7 @@ export function SelectionWhy({ note = null, ...props }) {
       {review.text && <span title={review.title || undefined} className={`inline-flex max-w-full items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${CHIP_TONE[review.tone] || CHIP_TONE.slate}`}>{review.text}</span>}
       <p className="text-xs text-slate-700">
         {note && <span className={note.warn ? 'text-amber-800' : 'text-slate-500'}>{note.text} </span>}
-        {selectionLine(paper, selectionPolicy, blinded)}
+        {selectionLine(paper, selectionPolicy, blinded, props.poolTotal)}
       </p>
     </div>
   );

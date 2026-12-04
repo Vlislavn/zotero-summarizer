@@ -7,8 +7,10 @@ of the #146 report (agreement 0.95–0.98 on decided cases); the engine, P, band
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 
+from zotero_summarizer import model_journal
 from zotero_summarizer.integrations import jev
 from zotero_summarizer.services.library._grounding import quote_is_grounded
 
@@ -36,10 +38,10 @@ _REF = re.compile(r"^\s*(references?|bibliography)\s*$", re.I | re.M)
 MAX_SEGMENTS = 250
 
 
-def segments(body: str, target: int = 700, lo: int = 150) -> list[str]:
+def segments(body: str, target: int = 700, lo: int = 150, *, preserve_text: bool = False) -> list[str]:
     """Verbatim-ish segments (whitespace collapsed) of the body without its reference list."""
     refs = list(_REF.finditer(body))
-    if refs and refs[-1].start() > 0.5 * len(body):
+    if not preserve_text and refs and refs[-1].start() > 0.5 * len(body):
         body = body[:refs[-1].start()]
     out: list[str] = []
     for para in (p.strip() for p in re.split(r"\n\s*\n|\n(?=\[[A-Za-z])", body) if p.strip()):
@@ -58,23 +60,32 @@ def segments(body: str, target: int = 700, lo: int = 150) -> list[str]:
             out.append(current)
     merged: list[str] = []
     for piece in out:
-        if merged and len(piece) < lo:
+        if not preserve_text and merged and len(piece) < lo:
             merged[-1] += " " + piece
         else:
             merged.append(piece)
-    return [s for s in merged if len(s) >= 40][:MAX_SEGMENTS]
+    return [s for s in merged if preserve_text or len(s) >= 40][:MAX_SEGMENTS]
+
+
+def criterion_question(key: str, subject: str = "the paper") -> str:
+    return f"Does {subject} {_Q[key][0]}?"
 
 
 def _noul(key: str, subject: str) -> dict:
-    question, true, false = _Q[key]
-    return {"type": "noul", "instructions": f"Does {subject} {question}?", "criteria": {"true": true, "false": false}}
+    _, true, false = _Q[key]
+    return {"type": "noul", "instructions": criterion_question(key, subject), "criteria": {"true": true, "false": false}}
 
 
-def settle(target: jev.Target, keys: list[str], body: str, title: str) -> tuple[dict[str, str], dict[str, str], set[str], dict[str, Any]]:
-    """(verdicts, evidence, grounded_yes, audit) for the items Jev settles; the rest are absent (→ LLM). Never raises."""
+def settle(
+    target: jev.Target, keys: list[str], body: str, title: str, *,
+    request: Callable | None = None, preserve_text: bool = False,
+) -> tuple[dict[str, str], dict[str, str], set[str], dict[str, Any]]:
+    """Return verdicts, evidence, grounded yes and audit; optional caller gate covers both wire requests."""
     audit: dict[str, Any] = {"engine": target.engine, "model": jev.MODEL, "status": "ok", "items": {}}
     wanted = [k for k in keys if k in BANDS]
-    segs = segments(body)
+    segs = segments(body, preserve_text=preserve_text)
+    if preserve_text:
+        audit["full_text_sent"] = False
     if not wanted or not segs:
         audit["status"] = "no_items"
         return {}, {}, set(), audit
@@ -84,7 +95,9 @@ def settle(target: jev.Target, keys: list[str], body: str, title: str) -> tuple[
         questions[f"has_{key}"] = _noul(key, "`paper_text_excerpt`")
         questions[f"where_{key}"] = {"type": "choice", "instructions": f"Which segment of `paper_text_excerpt` best answers this? {_noul(key, '`paper_text_excerpt`')['instructions']}",
                                      "criteria": {f"S{i:03d}": None for i in range(len(segs))}}
-    answers = jev.ask(target, {"paper_title": title or "", "paper_text_excerpt": doc}, questions)
+    answers = (request or jev.ask)(target, {"paper_title": title or "", "paper_text_excerpt": doc}, questions)
+    if preserve_text:
+        audit["full_text_sent"] = " ".join(body.split()) == " ".join(" ".join(segs).split())
     if answers is None:
         audit["status"] = "unavailable"
         return {}, {}, set(), audit
@@ -100,12 +113,14 @@ def settle(target: jev.Target, keys: list[str], body: str, title: str) -> tuple[
             audit["items"][key] = {"decided_by": "llm", "why": "unreadable answer"}
             continue
         lo, hi = BANDS[key]
-        item = audit["items"][key] = {"p": p, "band": [lo, hi], "decided_by": "llm"}
+        item = audit["items"][key] = {"p": p, "band": [lo, hi], "decided_by": "llm", "choice_index": idx}
         if p <= lo:
             verdicts[key], item["decided_by"] = "no", "jev"
         elif p >= hi and 0 <= idx < len(segs):
             candidates[key] = (idx, p)
-    confirmed = _confirm(target, candidates, segs) if candidates else {}
+    confirmed = _confirm(target, candidates, segs, request=request) if candidates else {}
+    if request is not None and candidates and all(value is None for value in confirmed.values()):
+        audit["status"] = "confirmation unavailable"
     for key, (idx, _p) in candidates.items():
         support = confirmed.get(key)
         item = audit["items"][key]
@@ -120,9 +135,57 @@ def settle(target: jev.Target, keys: list[str], body: str, title: str) -> tuple[
     return verdicts, evidence, grounded, audit
 
 
-def _confirm(target: jev.Target, candidates: dict[str, tuple[int, float]], segs: list[str]) -> dict[str, float | None]:
+def record_journal(paper: model_journal.Paper | None, keys: list[str], settled: tuple,
+                   *, seconds: float, usd_estimate: float | None = None, reason: str | None = None,
+                   body: str = "", preserve_text: bool = False) -> None:
+    if paper is None:
+        return
+    verdicts, quotes, grounded, audit = settled
+
+    def project() -> dict:
+        items = {}
+        choices = segments(body, preserve_text=preserve_text) if audit.get("items") else []
+        normalized = " ".join(body.split()) if choices else ""
+        for key in BANDS:
+            raw = audit.get("items", {}).get(key, {})
+            answer = verdicts.get(key, "abstain") if key in keys else "not_applicable"
+            why = raw.get("why") or (reason or ("within_band_or_no_segment" if raw else audit["status"]))
+            idx = raw.get("choice_index", -1)
+            quote = quotes.get(key)
+            if quote is None and 0 <= idx < len(choices) and choices[idx] in normalized:
+                quote = choices[idx]
+            excerpt = model_journal.safe_excerpt(quote)
+            items[key] = dict(answer=answer, quote=excerpt, quote_redacted=bool(quote and not excerpt),
+                              confirmed=key in grounded, reason=why if answer == "abstain" else None)
+            for field in ("p", "support_p", "band", "choice_index"):
+                value = raw.get(field)
+                if isinstance(value, float) and not 0 <= value <= 1:
+                    continue
+                if field in raw:
+                    items[key][field] = value
+        engine = audit.get("engine")
+        return dict(kind="model", provider=f"jev_{engine}" if engine in {"cloud", "local"} else None,
+                    model="jev" if engine else None, model_version=jev.MODEL if engine else None,
+                    prompt_schema_hash=model_journal.contract_hash("jev-checklist-v1", _Q, BANDS, SUPPORT_MIN),
+                    seconds=round(seconds, 3), usd_estimate=usd_estimate,
+                    decision=dict(status=audit["status"], reason=reason, items=items,
+                                  full_text_sent=audit.get("full_text_sent")))
+
+    paper.emit("jev_checklist", project)
+
+
+def _confirm(
+    target: jev.Target, candidates: dict[str, tuple[int, float]], segs: list[str], *, request: Callable | None = None,
+) -> dict[str, float | None]:
     """A second Noul per candidate on its top segment ALONE."""
     state = {"segments": {k: segs[i] for k, (i, _p) in candidates.items()}}
-    questions = {k: {**_noul(k, "this passage"), "instructions": f"Look ONLY at state.segments.{k}. Does this passage {_Q[k][0]}?"} for k in candidates}
-    result = jev.noul(target, state, questions)
+    questions = {k: {**_noul(k, "this passage"), "instructions": f"Look ONLY at state.segments.{k}. {criterion_question(k, 'this passage')}"} for k in candidates}
+    if request is None:
+        result = jev.noul(target, state, questions)
+    else:
+        answers = request(target, state, questions)
+        try:
+            result = None if answers is None else {key: float(answers[key]["noul"]) for key in questions}
+        except (KeyError, TypeError, ValueError):
+            result = None
     return {k: (None if result is None else round(result[k], 2)) for k in candidates}

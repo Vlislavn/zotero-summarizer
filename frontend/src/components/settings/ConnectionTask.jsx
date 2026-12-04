@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useConnectionTask } from '../../hooks/useConnectionTask.js';
 import { isLocalProvider, resolveStage } from '../../utils/configForm.js';
-import { connectionLabel, connectionTaskLabel } from '../../utils/connectionTaskLabels.js';
+import { CONNECTION_STAGES, connectionLabel, connectionTaskLabel } from '../../utils/connectionTaskLabels.js';
 import { Field, Banner } from '../form/Fields.jsx';
 import Button from '../ui/Button.jsx';
 import ConnectionImpact from './ConnectionImpact.jsx';
@@ -10,7 +10,7 @@ import ConnectionAuthorization from './ConnectionAuthorization.jsx';
 import ConnectionCorrections from './ConnectionCorrections.jsx';
 import ConnectionTestResult from './ConnectionTestResult.jsx';
 import ConnectionOptions from './ConnectionOptions.jsx';
-import { ConnectionScope } from './ConnectionUsage.jsx';
+import { ConnectionScope, REVIEW_FALLBACK, REVIEW_FALLBACK_LABEL } from './ConnectionUsage.jsx';
 import StepModelsTable from './StepModelsTable.jsx';
 
 const EMPTY = { type: 'openai', base_url: 'http://localhost:11434/v1', auth: 'none' };
@@ -18,6 +18,15 @@ function draftFor(source) {
   return source ? { type: source.type, base_url: source.base_url || '', auth: source.auth_mode === 'none' ? 'none' : 'existing',
     authorization: source.name, source: source.name } : EMPTY;
 }
+function fallbackChange(effect, providers) {
+  const label = pair => {
+    if (!pair) return 'not set';
+    const provider = providers.find(p => p.name === pair.provider);
+    return `${pair.model} (${provider ? connectionLabel(provider) : pair.provider})`;
+  };
+  return `${label(effect.before)} → ${label(effect.after)}`;
+}
+
 export default function ConnectionTask({ onSaved, disabled = false, autoOpen = false, onClose, onEditingChange, onActivityChange, onTestChange, suggestion, advancedSteps = false }) {
   const workflow = useConnectionTask(onSaved);
   const { query, task } = workflow;
@@ -76,7 +85,7 @@ export default function ConnectionTask({ onSaved, disabled = false, autoOpen = f
     workflow.retire(); setDraft(prev => ({ ...prev, ...fields })); setModel(''); setCorrections({});
   }
   function start(source, target) {
-    const chosen = target ? resolveStage(routing, target).model || '' : '';
+    const chosen = target === REVIEW_FALLBACK ? routing?.[target]?.model || '' : target ? resolveStage(routing, target).model || '' : '';
     if (!editing) {
       initialDraft.current = draftFor(source); initialModel.current = chosen; initialTargets.current = [target || 'default'];
     }
@@ -91,6 +100,8 @@ export default function ConnectionTask({ onSaved, disabled = false, autoOpen = f
   if (query.isPending) return <p>Loading saved models…</p>;
   if (query.isError) return <Banner kind="error">Saved models unavailable. <Button type="button" onClick={() => query.refetch()}>Refresh connections</Button></Banner>;
   const table = { routing, test, testing: Boolean(task.busy && task.effect === 'test'), onChange: start, onTest: workflow.testModel, disabled, testDisabled: disabled || pending };
+  const testableTargets = task.targets?.filter(target => CONNECTION_STAGES.includes(target)) || [];
+  const fallbackEffect = task.preview && task.impact?.deep_review_fallback;
   return <div className="space-y-3 min-w-0">
     <h3 className="font-display text-lg font-light">{editing ? 'Choose a model' : 'Model for each step'}</h3>
     {!editing && <ConnectionApproval providers={providers} busy={Boolean(task.busy)} disabled={disabled || pending}
@@ -100,7 +111,7 @@ export default function ConnectionTask({ onSaved, disabled = false, autoOpen = f
         <StepModelsTable {...table} summary />
         <details className="rounded-xl border border-slate-200 px-3"><summary className="min-h-11 cursor-pointer py-2.5 text-sm font-medium">Advanced: a different model per step</summary>
           <StepModelsTable {...table} /></details>
-      </> : <StepModelsTable {...table} showFallback />}
+      </> : <StepModelsTable {...table} showDefault />}
       <Button type="button" variant="secondary" disabled={disabled} onClick={() => start()}>Add provider</Button>
     </>}
     {editing && current && targets.includes('default') && <div className="space-y-2 rounded-xl bg-linen p-3">
@@ -111,9 +122,9 @@ export default function ConnectionTask({ onSaved, disabled = false, autoOpen = f
     {!editing && task.error && <Banner kind="error">{task.error}</Banner>}
     {task.saved && <div className="space-y-2">
       <p role="status" className="text-sm">Selection saved. Saving did not run a model. Check the saved assignments above.</p>
-      {task.targets?.some(target => target !== 'default') && <>
-        <p className="text-xs text-slate-600">Send a small test prompt to: {task.targets.filter(target => target !== 'default').map(connectionTaskLabel).join(', ')}. The default has its separate check.</p>
-        <Button type="button" variant="secondary" disabled={disabled || pending} onClick={() => workflow.testModel(task.targets.filter(target => target !== 'default'))}>Test selected tasks</Button>
+      {testableTargets.length > 0 && <>
+        <p className="text-xs text-slate-600">Send a small test prompt to: {testableTargets.map(connectionTaskLabel).join(', ')}. The default has its separate check.</p>
+        <Button type="button" variant="secondary" disabled={disabled || pending} onClick={() => workflow.testModel(testableTargets)}>Test selected tasks</Button>
       </>}
     </div>}
     {editing && <fieldset className="space-y-3 rounded-xl border border-slate-200 p-3 min-w-0" disabled={disabled}>
@@ -151,6 +162,7 @@ export default function ConnectionTask({ onSaved, disabled = false, autoOpen = f
         }} />
         {task.busy && task.effect === 'preview' && <p role="status" className="text-xs">Calculating proposed changes… Nothing applied yet.</p>}
         <ConnectionImpact impact={task.impact} />
+        {fallbackEffect && <p className="break-words text-sm">{REVIEW_FALLBACK_LABEL}: {fallbackChange(fallbackEffect, providers)}</p>}
         <ConnectionCorrections stages={task.impact?.required_corrections} choices={corrections}
           onChange={(stage, choice) => { setCorrections(prev => {
             const next = { ...prev }; if (choice) next[stage] = choice; else delete next[stage]; return next;

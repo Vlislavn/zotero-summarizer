@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 
 from fastapi import APIRouter
+from fastapi.responses import PlainTextResponse
 
+from zotero_summarizer.api.errors import APIError
 from zotero_summarizer.models.providers import ProviderConfig
 from zotero_summarizer.services.llm import jev_engine, model_list, operational_check, connections, connection_credentials, connection_test, step_history
 from zotero_summarizer.models.connections import ChecklistEngineTest, RegisterConnection, ConnectionSelection, ReplaceConnectionCredential, ModelTestRequest, TaskModelsTestRequest
@@ -51,6 +53,15 @@ def apply_connection(command: ConnectionSelection):
     return connections.apply(command)
 
 
+def switch_deep_review():
+    try:
+        return connections.switch_deep_review()
+    except APIError as error:
+        if error.status_code != 409:
+            raise
+        return PlainTextResponse(error.message, status_code=409)
+
+
 def test_saved_model(command: ModelTestRequest):
     return connection_test.test_connection(command)
 
@@ -85,6 +96,8 @@ router.add_api_route('/api/llm/connections', connections.context, methods=['GET'
 router.add_api_route('/api/llm/connections', register_connection, methods=['POST'])
 router.add_api_route('/api/llm/connections/impact', preview_connection, methods=['POST'])
 router.add_api_route('/api/llm/connections/apply', apply_connection, methods=['POST'])
+router.add_api_route('/api/llm/deep-review/switch', switch_deep_review, methods=['POST'],
+                     responses={409: {'content': {'text/plain': {}}}})
 router.add_api_route('/api/llm/connections/test', test_saved_model, methods=['POST'])
 router.add_api_route('/api/llm/connections/test-tasks', test_saved_tasks, methods=['POST'])
 router.add_api_route('/api/llm/connections/credential', replace_connection_credential, methods=['POST'])

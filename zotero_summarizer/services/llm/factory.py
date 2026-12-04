@@ -138,6 +138,12 @@ def _request_timeout(provider, verification, requested):
     return timeout
 
 
+def _journal_routed(client: LLMClient, provider: ProviderConfig, model: str) -> LLMClient:
+    if hasattr(client, 'journal_route'):
+        client.journal_route = (provider.name, model, provider.is_local)
+    return client
+
+
 def build_client_for_provider(
     provider: ProviderConfig, model: str, *, enable_thinking: bool | None = None,
     verification: bool = False, local_only: bool = False,
@@ -199,7 +205,7 @@ def build_client_for_provider(
             extra_body = _override_thinking(extra_body, enable_thinking)
         if probing and extra_body:  # the reply cap is the probe's, whatever the provider declared
             extra_body = {k: v for k, v in extra_body.items() if k not in ("max_tokens", "max_completion_tokens")}
-        return build_llm(
+        client = build_llm(
             provider.base_url,
             model,
             api_key,
@@ -210,11 +216,12 @@ def build_client_for_provider(
             structured_output=provider.structured_output,
             **verification_options,
         )
+        return _journal_routed(client, provider, model)
 
     if provider.type == ProviderType.anthropic:
         from zotero_summarizer.integrations.llm_anthropic import AnthropicLLMClient
 
-        return AnthropicLLMClient(
+        client = AnthropicLLMClient(
             model=model,
             api_key=api_key,
             max_tokens=max_tokens,
@@ -222,6 +229,7 @@ def build_client_for_provider(
             thinking_budget=effort_to_anthropic_budget(provider.thinking_effort),
             **({**verification_options, "timeout": timeout} if verification or provider.auth_mode == 'none' else {}),
         )
+        return _journal_routed(client, provider, model)
 
     raise APIError(
         error="unknown_provider_type",

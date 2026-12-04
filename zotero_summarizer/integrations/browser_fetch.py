@@ -49,7 +49,7 @@ from zotero_summarizer.integrations._browser_deadline import SessionDeadline
 from zotero_summarizer.integrations._browser_network import public_browser_options
 from zotero_summarizer.integrations.app_rss import validate_rss_url
 
-from zotero_summarizer.integrations.pdf_fetch import _DEFAULT_MAX_BYTES, valid_pdf_path
+from zotero_summarizer.integrations.pdf_fetch import _DEFAULT_MAX_BYTES, cached_path, valid_pdf_path
 
 LOGGER = logging.getLogger(__name__)
 
@@ -156,10 +156,6 @@ def _url_key(url: str) -> str:
     return hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
 
 
-def _cache_path(url: str, cache_dir: Path) -> Path:
-    return cache_dir / f"{_url_key(url)}.pdf"
-
-
 def article_snapshot_path(url: str, cache_dir: Path) -> Path:
     """Return the distinct cache path for a text-only snapshot of this raw URL."""
     url_key = hashlib.sha256(url.encode("utf-8")).hexdigest()
@@ -249,7 +245,7 @@ def fetch_pdf_via_browser(
         return None
     cache_dir = cache_dir.expanduser()
     cache_dir.mkdir(parents=True, exist_ok=True)
-    final_path = _cache_path(url, cache_dir)
+    final_path = cached_path(url, cache_dir)
     if valid_pdf_path(final_path, max_bytes=max_bytes):
         return final_path
     article_path = article_snapshot_path(url, cache_dir)
@@ -297,7 +293,7 @@ def render_article_pdf(
         return None
     cache_dir = cache_dir.expanduser()
     cache_dir.mkdir(parents=True, exist_ok=True)
-    source_pdf_path = _cache_path(url, cache_dir)
+    source_pdf_path = cached_path(url, cache_dir)
     if valid_pdf_path(source_pdf_path, max_bytes=max_bytes):
         return source_pdf_path
     final_path = article_snapshot_path(url, cache_dir)

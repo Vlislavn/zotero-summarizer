@@ -32,8 +32,12 @@ def _proposal(item_key: str, entry: dict, revision: str,
     )
 
 
-def stage_current_digest(item_key: str, digest: PaperDigest | None = None) -> int | None:
-    """Stage a published review against an existing writer; never construct one."""
+def stage_current_digest(item_key: str, digest: PaperDigest | None = None, *,
+                         replaces: tuple[dict, str] | None = None) -> int | None:
+    """Stage a published review against an existing writer; never construct one.
+
+    ``replaces`` limits staging to a still-pending proposal for that prior publication.
+    """
     from zotero_summarizer.services.library.review_detail import classify_item_key, SOURCE_LIBRARY
     from zotero_summarizer.services.zotero.zotero import get_zotero_writer_or_raise
 
@@ -58,7 +62,11 @@ def stage_current_digest(item_key: str, digest: PaperDigest | None = None) -> in
                            item_key, extra={"diagnostic": "zotero_unavailable"})
             return None
         target = writer.target_identity()
-        return pending_actions.stage(item_key, _proposal(item_key, entry, revision, target))
+        proposal = _proposal(item_key, entry, revision, target)
+        if replaces is None:
+            return pending_actions.stage(item_key, proposal)
+        prior, prior_revision = replaces
+        return pending_actions.stage(item_key, proposal, replaces=_proposal(item_key, prior, prior_revision, target))
 
 
 def validate_generated_changes(rows: list[dict], target: ZoteroTargetIdentity,

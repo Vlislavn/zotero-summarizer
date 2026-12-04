@@ -21,7 +21,7 @@ def test_daemon_tick_with_batch_size_none_calls_pick_with_none(monkeypatch):
     """run_daemon_tick(batch_size=None) must NOT silently fall back to 5."""
     seen: list[int | None] = []
 
-    def fake_pick(reader, *, batch_size, feed_library_ids, exclude_feed_names=None):
+    def fake_pick(reader, *, batch_size, feed_library_ids, exclude_feed_names=None, on_pick=None):
         seen.append(batch_size)
         return []  # empty -> nothing else to do
 
@@ -43,7 +43,7 @@ def test_daemon_tick_with_explicit_int_passes_int(monkeypatch):
     """Bounded mode (daemon loop) passes an explicit integer."""
     seen: list[int | None] = []
 
-    def fake_pick(reader, *, batch_size, feed_library_ids, exclude_feed_names=None):
+    def fake_pick(reader, *, batch_size, feed_library_ids, exclude_feed_names=None, on_pick=None):
         seen.append(batch_size)
         return []
 

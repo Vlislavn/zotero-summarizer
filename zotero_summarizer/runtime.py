@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal
 
-from zotero_summarizer.settings import Settings
+from zotero_summarizer.settings import Settings, TodayRanker, today_ranker as standalone_today_ranker
 
 if TYPE_CHECKING:
     import asyncio
@@ -39,6 +39,9 @@ class RuntimeState:
 
     # The validated config holder (``AppState.config`` is the GoalsConfig).
     app_state: "AppState | None" = None
+
+    # The validated startup choice, shared by Today selection and exposure logging.
+    startup_today_ranker: TodayRanker | None = None
 
     # Process-local policy for model constructors; macOS mobile startup sets CPU.
     forced_local_model_device: Literal["cpu"] | None = None
@@ -120,6 +123,13 @@ def get_context() -> AppContext:
         set_context(AppContext(settings=Settings.load()))
     assert _context is not None
     return _context
+
+
+def today_ranker() -> str:
+    """Effective Today order without loading files or constructing a context."""
+    if _context is not None and _context.state.startup_today_ranker is not None:
+        return _context.state.startup_today_ranker
+    return standalone_today_ranker()
 
 
 def local_model_device_override() -> Literal["cpu"] | None:

@@ -42,9 +42,9 @@ def load_feed_row(db_path: Path, item_key: str) -> dict[str, Any] | None:
 
 def build_proposal(
     *, surface: str, row: dict[str, Any] | None = None, item_key: str = "",
-    priority: str | None = None,
+    priority: str | None = None, review_ready: bool | None = None,
 ) -> str:
-    """JSON snapshot: proposed verdict, rank score, grade, band, freshness, surface, ids."""
+    """JSON snapshot of the app's proposal and any explicit Add readiness observation."""
     row = row or {}
     keys = row_feed_keys(row) if row else []
     if item_key and item_key not in keys:
@@ -70,4 +70,6 @@ def build_proposal(
         "surface": surface,
         "captured_at": datetime.now(timezone.utc).isoformat(),
     }
+    if review_ready is not None:
+        snapshot["review_ready"] = review_ready
     return json.dumps(snapshot, sort_keys=True)

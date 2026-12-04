@@ -7,6 +7,7 @@ import math
 import os
 import sqlite3
 import threading
+from collections import OrderedDict
 from datetime import datetime, timezone
 from importlib.metadata import version
 from pathlib import Path
@@ -22,6 +23,7 @@ from zotero_summarizer.domain import (
 from zotero_summarizer.models import CorpusItem
 from zotero_summarizer.storage.corpus_nearest import CorpusNearestMixin
 from zotero_summarizer.storage.corpus_read import CorpusReadMixin
+from zotero_summarizer.storage.corpus_today import CorpusTodayMixin
 from zotero_summarizer.storage.corpus_types import CorpusMatchResult  # noqa: F401
 
 from sentence_transformers import SentenceTransformer
@@ -47,7 +49,7 @@ def open_corpus_conn(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
-class EmbeddingCache(CorpusReadMixin, CorpusNearestMixin):
+class EmbeddingCache(CorpusReadMixin, CorpusNearestMixin, CorpusTodayMixin):
     """Stores and queries library embeddings for corpus-aware triage.
 
     Read/query methods (match + metadata) live in ``CorpusReadMixin``.
@@ -63,6 +65,7 @@ class EmbeddingCache(CorpusReadMixin, CorpusNearestMixin):
         # thread pool, so serialize the embedding forward pass. Only the fast
         # torch step is guarded — the slow LLM HTTP calls still overlap.
         self._embed_lock = threading.Lock()
+        self._today_feeds: OrderedDict = OrderedDict()  # only populated by the opt-in ranker
         # Cached corpus matrix for the vectorized affinity_and_goals() fast path:
         # {fingerprint, stale_days, matrix (np float32 N×dim), weights (np N)}.
         # Rebuilt when the DB fingerprint changes (including external writes) so we
@@ -245,10 +248,11 @@ class EmbeddingCache(CorpusReadMixin, CorpusNearestMixin):
             conn.close()
         return imported, updated
 
-    def _load_model(self):
+    def _load_model(self, *, local_files_only: bool = False):
         if self._model is None:
             LOGGER.info("Loading embedding model: %s", self.model_name)
-            self._model = SentenceTransformer(self.model_name, device="cpu")
+            kwargs = {"local_files_only": True} if local_files_only else {}
+            self._model = SentenceTransformer(self.model_name, device="cpu", **kwargs)
         return self._model
 
     def _embed(self, text: str) -> list[float]:

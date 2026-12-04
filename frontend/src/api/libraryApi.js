@@ -330,6 +330,14 @@ export async function fetchSectionSummaries(itemKey) {
   return request(`/api/library/section-summaries/${encodeURIComponent(itemKey)}`, { method: 'POST' });
 }
 
+export async function fetchGoalBoardStatus(itemKey) {
+  return request(`/api/library/goal-board/${encodeURIComponent(itemKey)}`);
+}
+
+export async function startGoalBoard(itemKey) {
+  return request(`/api/library/goal-board/${encodeURIComponent(itemKey)}`, { method: 'POST' });
+}
+
 /** GET /api/library/method-card/{itemKey} — { state: 'building' | 'ready' | 'failed' | 'unavailable', reason, can_build, retry_in_seconds, card }. */
 export async function fetchMethodCard(itemKey) {
   return request(`/api/library/method-card/${encodeURIComponent(itemKey)}`);

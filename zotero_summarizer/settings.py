@@ -4,8 +4,11 @@ import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import get_args
 
 from dotenv import load_dotenv
+
+from zotero_summarizer.today_ranker_modes import GOAL_COS, TodayRanker
 
 
 def default_project_root() -> Path:
@@ -50,13 +53,15 @@ def today_exploration_slots() -> int:
     return int(raw) if today_exposure_log_enabled() else 0
 
 
-def today_ranker() -> str:
-    """Today order id, logged on every exposure row: ``goal_cos_v1`` (default) or ``composite_v1``.
+DEFAULT_TODAY_RANKER: TodayRanker = GOAL_COS
 
-    Operational setting; it is not part of review identity."""
-    raw = os.getenv("ZS_TODAY_RANKER", "goal_cos_v1").strip()
-    if raw not in {"goal_cos_v1", "composite_v1"}:
-        raise ValueError("ZS_TODAY_RANKER must be goal_cos_v1 or composite_v1")
+
+def today_ranker() -> str:
+    """Environment/default fallback for standalone callers without startup config."""
+    raw = os.getenv("ZS_TODAY_RANKER", DEFAULT_TODAY_RANKER).strip()
+    choices = get_args(TodayRanker)
+    if raw not in choices:
+        raise ValueError(f"ZS_TODAY_RANKER must be one of: {', '.join(choices)}")
     return raw
 
 
@@ -128,6 +133,8 @@ class Settings:
     feedback_schedule_enabled: bool = True
     feedback_schedule_max_windows: int = 2
     feedback_schedule_wall_cap_seconds: float = 240.0
+    model_journal_enabled: bool = True
+    model_journal_retention_days: int = 400
 
     def __post_init__(self):
         if type(self.feedback_schedule_enabled) is not bool:
@@ -152,6 +159,10 @@ class Settings:
     def today_exposure_log_dir(self) -> Path:
         """Append-only Today exposure JSONL, one ``YYYY-MM-DD.jsonl`` per local day."""
         return self.data_dir / "today-exposure"
+
+    @property
+    def model_journal_dir(self) -> Path:
+        return self.data_dir / "model_journal"
 
     @property
     def card_facts_dir(self) -> Path:
@@ -202,11 +213,12 @@ class Settings:
         project_root: str | Path | None = None,
         config_path: str | Path | None = None,
         env_path: str | Path | None = None,
+        load_env: bool = True,
     ) -> "Settings":
         root = Path(project_root).expanduser().resolve() if project_root else default_project_root()
         data_dir = root / "data"
         env_file = Path(env_path).expanduser().resolve() if env_path else root / ".env"
-        if env_file.exists():
+        if load_env and env_file.exists():
             load_dotenv(env_file, override=True)
 
         config_file = Path(config_path).expanduser().resolve() if config_path else root / "goals.yaml"
@@ -244,5 +256,7 @@ class Settings:
             setup_load_approval_policy_path=(Path(os.environ["ZS_SETUP_LOAD_APPROVAL_POLICY_PATH"])
                 if "ZS_SETUP_LOAD_APPROVAL_POLICY_PATH" in os.environ else None),
             setup_load_approved_policy_sha256=os.getenv("ZS_SETUP_LOAD_APPROVED_POLICY_SHA256"),
+            model_journal_enabled=os.getenv("ZS_MODEL_JOURNAL_ENABLED", "1").strip().lower() in {"1", "true", "yes", "on"},
+            model_journal_retention_days=max(1, min(36600, _env_int("ZS_MODEL_JOURNAL_RETENTION_DAYS", 400))),
             **_feedback_schedule_env(),
         )

@@ -108,7 +108,9 @@ def _renderable(char: str) -> str:
     Web text is full of characters the ``cjk`` font has no glyph for: NBSP and other space
     separators (drawn as a plain space), invisible format characters such as soft hyphen or
     zero-width space (nothing visible to keep), compatibility forms (ligatures, superscripts)
-    and the minus sign. Anything else that cannot be drawn still fails loudly.
+    and the minus sign. Emoji (category ``So`` plus variation selectors) are dropped: they
+    carry no paper content, and one of them used to fail the whole page. Anything else that
+    cannot be drawn still fails loudly.
     """
     category = unicodedata.category(char)
     if category == "Cf":
@@ -126,6 +128,8 @@ def _renderable(char: str) -> str:
         return compat
     if char in _ASCII_FALLBACKS:
         return _ASCII_FALLBACKS[char]
+    if category == "So" or 0xFE00 <= glyph <= 0xFE0F:  # emoji and their variation selectors
+        return ""
     raise ValueError(f"text contains a character unsupported by the built-in font: U+{glyph:04X}")
 
 

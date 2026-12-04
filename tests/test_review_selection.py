@@ -46,7 +46,7 @@ def test_empty_http_scope_does_not_claim_or_schedule_work(client, monkeypatch, r
 def test_empty_deep_review_scope_never_builds_context(monkeypatch):
     before = deep_review.status()
     calls = []
-    monkeypatch.setattr(deep_review, "_build_ctx", lambda **kw: calls.append(kw) or {})
+    monkeypatch.setattr(deep_review, "_build_ctx", lambda **kw: calls.append(kw) or {"config": SimpleNamespace(research_goals=[], model_dump_json=lambda: "{}")})
     monkeypatch.setattr(deep_review, "_resolve_items", lambda *args: calls.append(args) or [])
 
     assert deep_review.start(item_keys=[]) == {**before, "accepted": False}
@@ -90,7 +90,7 @@ def test_http_scope_reaches_real_workers_once(client, monkeypatch, payload, expe
     reviewed, scans = [], []
     monkeypatch.setattr(generated_notes, 'stage_current_digest', lambda _key: None)
     monkeypatch.setattr(fleet._flight, "run_in_background", lambda fn: fn())
-    monkeypatch.setattr(deep_review, "_build_ctx", lambda **kw: {})
+    monkeypatch.setattr(deep_review, "_build_ctx", lambda **kw: {"config": SimpleNamespace(research_goals=[], model_dump_json=lambda: "{}")})
     monkeypatch.setattr(deep_review, "_ensure_pool", lambda provider: SimpleNamespace(
         submit=lambda fn, *args: fn(*args),
     ))

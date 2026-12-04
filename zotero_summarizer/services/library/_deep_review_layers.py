@@ -2,9 +2,9 @@
 module under the 500-LOC cap.
 
 ``extra_layers`` runs the INDEPENDENTLY-SKIPPABLE layers that sit on top of the core
-digest: section extraction, paper-type detection, reference-free quality eval,
-goal-conditioned summaries and the code link. The three branches (paper type → quality,
-goals, code link) share no data, so they run concurrently (local providers stay serial)
+digest: section extraction, paper-type detection, reference-free quality eval and
+the code link. The two branches (paper type → quality, code link) share no data,
+so they run concurrently (local providers stay serial)
 and may start BEFORE the digest is done — only the overstatement check reads it. The
 review's provider budget (``sub_concurrency`` calls in flight) is enforced per attempt
 in ``_review_attempt``, not here, so branches and their inner pools cannot exceed it. Quality failure remains explicitly
@@ -56,11 +56,11 @@ def _phase(reporter: Any, name: str, *, is_call: bool = False) -> None:
         reporter.phase(name, is_call=is_call)
 
 
-def _traced(client: Any, stage: str) -> Any:
+def _traced(client: Any, stage: str, *, journal_template: Any = None) -> Any:
     """Every layer call is timed and token-counted under its own stage name (#132)."""
     from zotero_summarizer.services.library._review_attempt import observed_client
 
-    return observed_client(client, stage)
+    return observed_client(client, stage, journal_template=journal_template)
 
 
 def _run_branches(ctx: ExtraLayersCtx, branches: list[Callable[[], Any]]) -> list[Any]:
@@ -82,9 +82,7 @@ def _run_branches(ctx: ExtraLayersCtx, branches: list[Callable[[], Any]]) -> lis
 def extra_layers(
     ctx: ExtraLayersCtx,
 ) -> tuple[dict[str, Any], list[dict[str, Any]] | None, dict[str, Any], dict[str, Any] | None, dict[str, Any] | None]:
-    """Paper-type detection + reference-free quality eval + goal-conditioned summaries
-    + the section overlay (findings located onto the paper's own sections) + the
-    validated code-repository link.
+    """Paper-type detection, quality eval, section overlay, and validated code link.
 
     Each is optional: quality failure returns an explicit unassessed result;
     other failures omit panels/boards without blocking the digest. The broad excepts are
@@ -108,12 +106,18 @@ def extra_layers(
     llm_light = ctx.llm_light or ctx.llm
 
     def quality_branch() -> tuple[dict[str, Any], dict[str, Any]]:
+        from zotero_summarizer.services.library import _review_attempt
         from zotero_summarizer.services.library import paper_type as _pt
         if ctx.abort.is_set():
             return {}, {}
         _phase(ctx.reporter, "paper_type", is_call=True)
         paper_type_dump = _pt.detect_safe(
-            replace(ctx, llm=_traced(ctx.llm, "paper_type")), sections, body, LOGGER)
+            replace(ctx, llm=_traced(ctx.llm, "paper_type", journal_template=(_pt._PROMPT, _pt._TYPE_DEFS))), sections, body, LOGGER)
+        _review_attempt.journal_rule('paper_type', lambda: {
+            'status': 'abstain' if paper_type_dump.get('uncertain') else 'retained',
+            'reason': paper_type_dump.get('source'), 'type': paper_type_dump.get('type'),
+            'confidence': paper_type_dump.get('confidence'),
+        })
         runs = 1 if ctx.config.review_depth == "fast" else int(qr.lean_self_consistency_runs if ctx.lean_tier else qr.self_consistency_runs)
         max_chars = ctx.max_chars or int(qr.lean_max_text_chars if ctx.lean_tier else qr.max_text_chars)
         try:
@@ -137,34 +141,18 @@ def extra_layers(
                 quality.jev = {"engine": ctx.config.checklist_engine, "status": "unavailable"}
             quality.type_uncertain = bool(paper_type_dump.get("uncertain")) and quality.basis == "full_text"
             quality_dump = quality.model_dump()
+            _review_attempt.journal_rule('quality_rubric', lambda: {
+                'status': 'retained' if quality.basis == 'full_text' else 'abstain',
+                'reason': quality.basis if quality.basis != 'full_text' else None,
+                'items': quality.rubric, 'band': quality.quality_band, 'grade': quality.grade,
+            })
         except Exception as exc:  # noqa: BLE001 — independently-skippable layer (design)
             if ctx.abort.is_set():  # the digest failed: its error is the one to report
                 return paper_type_dump, {}
             LOGGER.warning("quality eval for %s failed: %s", ctx.item_key, exc)
+            _review_attempt.journal_rule('quality_rubric', lambda: {'status': 'error', 'reason': type(exc).__name__})
             quality_dump = QualityEval(quality_band="uncertain", basis="not_assessed").model_dump()
         return paper_type_dump, quality_dump
-
-    def goals_branch() -> list[dict[str, Any]] | None:
-        try:
-            goals = [g for g in (ctx.config.research_goals or []) if str(g).strip()]
-            if not goals:
-                return None
-            from zotero_summarizer.services.library import _paper_goal_summaries
-            # Goal batching is a LEAN-tier optimization (6→1 call to spare prefill on a
-            # slow backend). On the full tier (MLX) keep per-goal calls — each goal gets
-            # the model's full attention, higher quality. Match the CLI's gating. (#135
-            # bench: batching on the full tier turned 2 of 24 hits into misses.)
-            batch = bool(ctx.lean_tier and getattr(qr, "batch_goal_summaries", True))
-            summaries = _paper_goal_summaries.summarize_for_goals(
-                goals=goals, sections=sections, full_text=body, llm=_traced(ctx.llm, "goals"),
-                reporter=ctx.reporter, batch=batch, sub_concurrency=ctx.sub_concurrency,
-            )
-            if ctx.reporter is not None:
-                ctx.reporter.finish("goals")
-            return [g.model_dump() for g in summaries]
-        except Exception as exc:  # noqa: BLE001 — independently-skippable layer (design)
-            LOGGER.warning("goal summaries for %s failed: %s", ctx.item_key, exc)
-            return None
 
     def code_branch() -> dict[str, Any] | None:
         # The paper's OWN code repo, extracted from the full text + validated (live +
@@ -178,7 +166,7 @@ def extra_layers(
             LOGGER.warning("code link for %s failed: %s", ctx.item_key, exc)
             return None
 
-    quality_result, goal_dump, code_link = _run_branches(ctx, [quality_branch, goals_branch, code_branch])
+    quality_result, code_link = _run_branches(ctx, [quality_branch, code_branch])
     paper_type_dump, quality_dump = quality_result or ({}, {})  # None/empty only after a digest failure
 
     # Section overlay: locate the findings just computed onto the SAME `sections`
@@ -188,7 +176,7 @@ def extra_layers(
     section_overlay: dict[str, Any] | None = None
     try:
         from zotero_summarizer.services.library import _review_section_overlay
-        section_overlay = _review_section_overlay.build_section_overlay(sections, quality_dump, goal_dump)
+        section_overlay = _review_section_overlay.build_section_overlay(sections, quality_dump, None)
         if section_overlay and not section_overlay.get("degraded"):
             # Log the per-review localization operating point — accumulated across the
             # real corpus, these INFO lines are how the chip-confidence threshold gets
@@ -202,7 +190,7 @@ def extra_layers(
     except Exception as exc:  # noqa: BLE001 — independently-skippable layer (design)
         LOGGER.warning("section overlay for %s failed: %s", ctx.item_key, exc)
 
-    return quality_dump, goal_dump, paper_type_dump, section_overlay, code_link
+    return quality_dump, None, paper_type_dump, section_overlay, code_link  # board slot is populated only on demand
 
 
 def digest_with_layers(compute_digest: Callable[[], Any], ctx: ExtraLayersCtx) -> tuple[Any, tuple]:

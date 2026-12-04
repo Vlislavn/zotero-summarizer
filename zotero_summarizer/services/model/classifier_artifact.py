@@ -349,9 +349,8 @@ class TrainedClassifier:
             reg.fit(X_train_full, self.y_train)
             return reg.predict(X_new_full)
         if self.classifier_name in ("lightgbm", "logreg"):
-            assert self.fitted_model is not None, (
-                f"fitted_model missing for {self.classifier_name}; bug?"
-            )
+            if self.fitted_model is None:
+                raise RuntimeError(f"fitted_model missing for {self.classifier_name}; bug?")
             return classifier.predict_named(
                 self.fitted_model, self._model_input(X_new)
             )

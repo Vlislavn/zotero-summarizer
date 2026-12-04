@@ -22,11 +22,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from zotero_summarizer.runtime import today_ranker
 from zotero_summarizer.services import run_log
 from zotero_summarizer.services._common import settings, state
-from zotero_summarizer.settings import today_exploration_slots, today_exposure_log_enabled, today_ranker
+from zotero_summarizer.settings import today_exploration_slots, today_exposure_log_enabled
 
-SCHEMA_VERSION = 2  # v2: envelope ``ranker`` (``settings.today_ranker``)
+SCHEMA_VERSION = 2  # v2: envelope ``ranker`` (``runtime.today_ranker``)
 LOGGER = logging.getLogger(__name__)
 _git_commit = functools.cache(run_log.short_git_commit)
 
@@ -50,7 +51,7 @@ def _emit(entries: list[tuple[str, dict[str, Any]]]) -> None:
         LOGGER.warning("today exposure log write dropped: %s", exc)
 
 
-def _member(position: int, paper: dict[str, Any]) -> dict[str, Any]:
+def _member(position: int, paper: dict[str, Any], teams: dict[int, str] | None) -> dict[str, Any]:
     recommendation = paper.get("recommendation") or {}
     exploration = paper["role"] == "exploration"
     return {
@@ -60,22 +61,33 @@ def _member(position: int, paper: dict[str, Any]) -> dict[str, Any]:
         "priority": recommendation.get("priority"), "reason": recommendation.get("reason"),
         "composite_score": paper["composite_score"], "surprise_score": paper["surprise_score"],
         "corpus_affinity": paper["corpus_affinity"], "goal_sim": paper["goal_sim"],
+        **({"team": teams.get(paper["item_id"], "both")} if teams is not None else {}),
     }
 
 
-def record_slate(payload: dict[str, Any], *, k: int) -> str:
+def new_slate_id() -> str:
+    """Issue the ID before assembly so it can also seed the draft."""
+    return str(uuid.uuid4())
+
+
+def record_slate(
+    payload: dict[str, Any], *, k: int, slate_id: str | None = None, day: str | None = None,
+    teams: dict[int, str] | None = None,
+) -> str:
     """Log the assembled ``/api/daily`` payload; return its slate id."""
-    slate_id = str(uuid.uuid4())
+    slate_id = slate_id or new_slate_id()
     if today_exposure_log_enabled():
         try:
             gate = state().classifier_gate
             fields = {
-                "slate_id": slate_id, "day": datetime.now().astimezone().date().isoformat(),
+                "slate_id": slate_id, "day": day or datetime.now().astimezone().date().isoformat(),
                 "policy": payload["selection_policy"],
                 "gate_sha": gate.model_sha256 if gate is not None else "",
                 "goals_hash": hashlib.sha256(settings().config_path.read_bytes()).hexdigest()[:12],
                 "k": k, "pool_size": payload["pool_size"], "exploration_limit": today_exploration_slots(),
-                "members": [_member(i, paper) for i, paper in enumerate([*payload["papers"], *payload.get("unreviewed", [])])],
+                "members": [_member(i, paper, teams) for i, paper in enumerate(
+                    [*payload["papers"], *payload.get("overflow", []), *payload.get("unreviewed", [])]
+                )],
             }
         except (OSError, ValueError, TypeError) as exc:
             LOGGER.warning("today slate log skipped: %s", exc)

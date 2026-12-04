@@ -4,7 +4,7 @@ Preliminary ranking only decides what to analyze first; ``daily_select``'s
 ``recommendation`` decides what Today shows. One background thread prepares one
 paper at a time through the existing deep-review worker and cache: headless
 acquisition, no Zotero write, no visible browser. Current results, negative ones
-included, are reused; a failing key is tried once per process. A process exit
+included, are reused; matching source rejections cool down across runs. A process exit
 loses only the paper in flight. Activation is ``quality_review.auto_on_tick_k``
 (papers per run, 0 = off): a feed tick starts a run, and so does ``schedule_on_startup``
 shortly after launch (``serve`` runs no tick loop, so Today would stay empty until a
@@ -15,10 +15,16 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import Counter
+from collections.abc import Collection
 from pathlib import Path
+from statistics import fmean
 from typing import Any
 
-from zotero_summarizer.services._common import LOGGER
+from zotero_summarizer.models.providers import resolve_stage
+from zotero_summarizer.services._common import LOGGER, state
+from zotero_summarizer.services._io import now_iso
+from zotero_summarizer.services.library import _review_failures
 from zotero_summarizer.services.library._flight import FlightLatch, run_in_background
 from zotero_summarizer.services.triage.daily_select import ranked_unhandled_candidates
 from zotero_summarizer.services.triage.daily_select._recommendation import recommendation, review_entry
@@ -30,15 +36,20 @@ _POLL_SECONDS = 5
 STARTUP_DELAY_SECONDS = 30  # let startup import/prewarm settle before the first run
 
 _latch = FlightLatch()
-_failed: set[str] = set()
+_last_run_errors: dict[str, str] = {}  # Transient diagnostics only; never used to suppress auto-review.
+_active_paper: tuple[str, dict[str, Any]] | None = None  # The worker replaces the whole snapshot.
+_REVIEW_STAGE = "deep_review"
+_REVIEW_FAILED = "The review could not finish. Retry later."
 
 
-def plan(candidates: list[dict], reviews: dict[str, Any], skip: set[str]) -> tuple[list[str], int]:
+def plan(
+    candidates: list[dict], reviews: dict[str, Any], skip: Collection[str], *, only: set[str] | None = None,
+) -> tuple[list[str], int]:
     """``(keys to analyze, eligible results seen)`` over the top of the ranked pool."""
     keys: list[str] = []
     ready = eligible_seen = 0
     for cand in candidates[:SCAN_LIMIT]:
-        key = (cand.get("stable_feed_key") or "").strip()
+        key = _candidate_key(cand)
         if not key or (cand.get("materialized_zotero_key") or "").strip():
             continue
         entry = review_entry(cand, reviews)
@@ -46,7 +57,7 @@ def plan(candidates: list[dict], reviews: dict[str, Any], skip: set[str]) -> tup
             if recommendation(entry)["eligible"]:
                 ready += 1
                 eligible_seen += 1
-        elif key not in skip:
+        elif key not in skip and (only is None or key in only):
             keys.append(key)
             ready += 1
         if ready == TARGET_READY:
@@ -54,26 +65,77 @@ def plan(candidates: list[dict], reviews: dict[str, Any], skip: set[str]) -> tup
     return keys, eligible_seen
 
 
-def status(db_path: Path) -> dict[str, Any]:
-    """``ready``/``left`` come from the cache (any process); ``running`` is this process."""
+def _review_provider() -> dict[str, Any]:
+    """Describe the current and saved fallback models without a provider call."""
+    app = state().app_state
+    routing = app.config.llm_routing if app else None
+    if routing is None:
+        return {"stage": _REVIEW_STAGE, "model": None, "host": None, "fallback": None}
+    resolved = resolve_stage(routing, _REVIEW_STAGE)
+    fallback = routing.deep_review_fallback
+    return {"stage": _REVIEW_STAGE, "model": resolved.model, "host": resolved.provider.host,
+            "fallback": {"model": fallback.model, "host": routing.provider_by_name(fallback.provider).host}
+            if fallback else None}
+
+
+def _live_progress() -> dict[str, Any] | None:
     from zotero_summarizer.services.library import deep_review
 
-    # Display counts use the same usable-review seam as the slate/members, so an
-    # outdated-but-valid review counts as ready (not '0 ready, N not analyzed').
-    # The prewarm run below stays current-only (it decides what to re-analyze).
-    # Keys that failed this process are not "still being analyzed" (the run skips them too).
-    keys, eligible_seen = plan(
-        ranked_unhandled_candidates(db_path, lookback_hours=LOOKBACK_HOURS),
-        deep_review.usable_reviews(), _failed,
-    )
-    return {"running": _latch.is_running(), "ready": eligible_seen, "left": len(keys)}
+    active = _active_paper
+    if active is None:
+        return None
+    key, snapshot = active
+    job = deep_review.status(key)  # Reads only the in-memory job registry.
+    step = (job.get("progress") or {}).get("phase_label") if job["status"] == "running" else None
+    return {**snapshot, "step": step} if step else snapshot.copy()
 
 
-def start(db_path: Path, *, limit: int) -> bool:
-    """Start one background run of at most ``limit`` new papers; False if busy or off."""
+def failure_status(*, db_path: Path, known: dict[str, str] | None = None,
+                   transient: dict[str, str] | None = None) -> dict[str, Any]:
+    """Preparation status without ranking or review-cache reads."""
+    known = _review_failures.active(db_path=db_path, feed_only=True) if known is None else known
+    transient = _last_run_errors.copy() if transient is None else transient
+    reasons = {**transient, **{key: f"Review failed: {reason}" for key, reason in known.items()}}
+    provider = _review_provider()
+    common = Counter(reasons.values()).most_common(1)
+    reason = common[0][0] if common else None
+    if reason is not None and reason.startswith(("The AI model ", "The AI provider ")):
+        identity = " at ".join(part for part in (provider["model"], provider["host"]) if part)
+        subject = f"The review model ({identity})" if identity else "The review model"
+        reason = reason.replace("The AI model", subject, 1).replace("The AI provider", subject, 1)
+        reason = reason.replace(" Retry.", " Retry later.", 1)
+    running = _latch.is_running()
+    return {"running": running, "failed": len(reasons), "reason": reason, "provider": provider,
+            "review_failures": known, "progress": _live_progress() if running else None}
+
+
+def status(db_path: Path) -> dict[str, Any]:
+    """Count usable and missing reviews in the plan and surface cooling-down keys."""
+    from zotero_summarizer.services.library import deep_review
+
+    candidates = ranked_unhandled_candidates(db_path, lookback_hours=LOOKBACK_HOURS)
+    reviews = deep_review.usable_reviews()  # Same seam as the slate; the run stays current-only.
+    missing = {_candidate_key(cand) for cand in candidates[:SCAN_LIMIT]
+               if not (cand.get("materialized_zotero_key") or "").strip() and review_entry(cand, reviews) is None}
+    known = _review_failures.active(missing, db_path=db_path)
+    keys, ready = plan(candidates, reviews, known)
+    transient = {key: reason for key, reason in _last_run_errors.copy().items() if key in missing}
+    return {**failure_status(db_path=db_path, known=known, transient=transient), "ready": ready, "left": len(keys)}
+
+
+def _candidate_key(cand: dict) -> str:
+    return (cand.get("stable_feed_key") or "").strip()
+
+
+def start(db_path: Path, *, limit: int, retry_failed: bool = False) -> bool:
+    """Start a bounded run; an explicit retry only considers previously failed keys."""
     if limit <= 0 or not _latch.try_start():
         return False
-    run_in_background(lambda: _run(db_path, limit), name="today-preparation")
+    only = set(_last_run_errors) if retry_failed else None
+    if retry_failed and not only:
+        _latch.finish()
+        return False
+    run_in_background(lambda: _run(db_path, limit, only=only), name="today-preparation")
     return True
 
 
@@ -95,36 +157,58 @@ def schedule_on_startup(db_path: Path, *, limit: int, delay: float = STARTUP_DEL
     return True
 
 
-def _run(db_path: Path, limit: int) -> None:
+def _run(db_path: Path, limit: int, *, only: set[str] | None = None) -> None:
+    global _active_paper
     error = None
     try:
         from zotero_summarizer.services.library import deep_review
 
+        _last_run_errors.clear()
         cands = ranked_unhandled_candidates(db_path, lookback_hours=LOOKBACK_HOURS)
-        running = {key for cand in cands[:SCAN_LIMIT] if (key := cand.get("stable_feed_key"))
-                   and deep_review.status(key)["status"] == "running"}
-        keys = plan(cands, deep_review.current_reviews(), _failed | running)[0][:limit]
-        counts = {"reviewed": 0, "unavailable": 0, "failed": 0}
-        for key in keys:
+        titles = {_candidate_key(cand): cand.get("title") for cand in cands[:SCAN_LIMIT]}
+        running = {key for key in titles if key and deep_review.status(key)["status"] == "running"}
+        cooling_down = _review_failures.active(titles.keys(), db_path=db_path)
+        keys = plan(cands, deep_review.current_reviews(), running | cooling_down.keys(), only=only)[0][:limit]
+        counts: Counter[str] = Counter()
+        durations: list[float] = []
+        for index, key in enumerate(keys, start=1):
+            if key in _review_failures.active({key}, db_path=db_path):
+                continue  # Another worker may have finished since we planned this run.
+            started = time.monotonic()
+            _active_paper = key, {"total": len(keys), "index": index, "title": titles.get(key) or None,
+                                  "started_at": now_iso(), "avg_seconds": fmean(durations) if durations else None}
             try:
-                outcome = _prepare_one(db_path, key)
+                outcome, reason = _prepare_one(db_path, key)
             except Exception:  # noqa: BLE001 — per-paper boundary; the run continues
                 LOGGER.exception("today preparation failed key=%s", key)
-                outcome = "failed"
-            if outcome == "failed":
-                _failed.add(key)
+                outcome, reason = "failed", _REVIEW_FAILED
+            if reason is not None:
+                _last_run_errors[key] = reason
             counts[outcome] += 1
-        LOGGER.info("today preparation: planned=%d %s", len(keys), counts)
+            durations.append(time.monotonic() - started)
+        LOGGER.info("today preparation: planned=%d %s", len(keys), dict(counts))
     except Exception as exc:  # noqa: BLE001 — background-thread boundary
         LOGGER.exception("today preparation run failed")
         error = f"{type(exc).__name__}: {exc}"
     finally:
+        _active_paper = None
         _latch.finish(error)
 
 
-def _prepare_one(db_path: Path, key: str) -> str:
+def _failure_reason(job: dict[str, Any]) -> str | None:
+    from zotero_summarizer.services.library._deep_review_errors import _provider_recovery
+
+    # The raw job error can include the endpoint URL or the response body.
+    diagnostic = job.get("diagnostic") or {}
+    if diagnostic.get("code") == "review_provider_unavailable":
+        return _provider_recovery(diagnostic.get("reason_code", ""), diagnostic.get("http_status")) or _REVIEW_FAILED
+    if diagnostic.get("code") == "digest_source_rejected":
+        return None  # The worker recorded the typed reason with its input identity.
+    return _REVIEW_FAILED
+
+
+def _prepare_one(db_path: Path, key: str) -> tuple[str, str | None]:
     """Acquire headlessly, review on the existing worker, wait, classify the result."""
-    from zotero_summarizer.services._common import state
     from zotero_summarizer.services.library import _pdf_acquire, deep_review
     from zotero_summarizer.services.library.app_library_reader import AppLibraryReader
     from zotero_summarizer.services.library.review_eligibility import usable_review
@@ -132,23 +216,20 @@ def _prepare_one(db_path: Path, key: str) -> str:
     reader = AppLibraryReader(db_path)
     detail = reader.get_item_detail(key)
     if detail is None:
-        return "failed"
+        return "failed", _REVIEW_FAILED
     headless = bool(state().app_state.config.university_access.headless)
     acquired = _pdf_acquire.acquire_pdf_for(
         key, detail, allow_headed_fallback=False, allow_browser=headless)
-    if acquired.path is not None and not acquired.web_article:
-        overrides = {key: acquired.as_override()}
-        deep_review.start(item_keys=[key], pdf_overrides=overrides, reader=reader, background=True)
-    else:  # publishes the existing needs_pdf placeholder; no model call
-        deep_review.start(item_keys=[key], reader=reader, background=True)
-    while deep_review.status(key)["status"] == "running":
+    overrides = {key: acquired.as_override()} if acquired.path is not None and not acquired.web_article else None
+    deep_review.start(item_keys=[key], pdf_overrides=overrides, reader=reader, background=True)
+    while (job := deep_review.status(key))["status"] == "running":
         time.sleep(_POLL_SECONDS)
-    if deep_review.status(key)["status"] == "error":
-        return "failed"
+    if job["status"] == "error":
+        return "failed", _failure_reason(job)
     entry = deep_review.get_current_review(key)
     if entry is not None and entry.get("needs_pdf"):
-        return "unavailable"
-    return "reviewed" if usable_review(entry) else "failed"
+        return "unavailable", None
+    return ("reviewed", None) if usable_review(entry) else ("failed", _REVIEW_FAILED)
 
 
-__all__ = ["LOOKBACK_HOURS", "SCAN_LIMIT", "TARGET_READY", "plan", "schedule_on_startup", "start", "status"]
+__all__ = ["LOOKBACK_HOURS", "SCAN_LIMIT", "TARGET_READY", "failure_status", "plan", "schedule_on_startup", "start", "status"]
