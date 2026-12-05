@@ -1,6 +1,6 @@
 """Keep a small pool of Today candidates analyzed ahead of the user's visit.
 
-Preliminary ranking only decides what to analyze first; ``daily_select``'s
+The displayed top 15 precede the usual control ranking; ``daily_select``'s
 ``recommendation`` decides what Today shows. One background thread prepares one
 paper at a time through the existing deep-review worker and cache: headless
 acquisition, no Zotero write, no visible browser. Current results, negative ones
@@ -16,39 +16,70 @@ from __future__ import annotations
 import threading
 import time
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from pathlib import Path
 from statistics import fmean
 from typing import Any
 
 from zotero_summarizer.models.providers import resolve_stage
+from zotero_summarizer.runtime import request_memo
 from zotero_summarizer.services._common import LOGGER, state
 from zotero_summarizer.services._io import now_iso
 from zotero_summarizer.services.library import _review_attempt, _review_failures
 from zotero_summarizer.services.library._flight import FlightLatch, run_in_background
-from zotero_summarizer.services.triage.daily_select import ranked_unhandled_candidates
+from zotero_summarizer.services.triage.daily_select import DailySlate, assemble_daily_slate, ranked_unhandled_candidates
 from zotero_summarizer.services.triage.daily_select._recommendation import recommendation, review_entry
 
 TARGET_READY = 20   # eligible-or-pending items to keep ahead of Today (shows <= 15)
-SCAN_LIMIT = 60     # never look deeper than this in the ranked pool
+SCAN_LIMIT = 60     # control candidates to consider after the priority slice
 LOOKBACK_HOURS = 168
+TODAY_K = 15
 _POLL_SECONDS = 5
-STARTUP_DELAY_SECONDS = 30  # let startup import/prewarm settle before the first run
+_STARTUP_LATCH_POLLS = 6
+STARTUP_DELAY_SECONDS = 30  # let startup imports settle before the first run
 
 _latch = FlightLatch()
+_visit: tuple[Path, tuple[str, ...]] | None = None
 _last_run_errors: dict[str, str] = {}  # Transient diagnostics only; never used to suppress auto-review.
 _active_paper: tuple[str, dict[str, Any]] | None = None  # The worker replaces the whole snapshot.
 _REVIEW_STAGE = "deep_review"
 _REVIEW_FAILED = "The review could not finish. Retry later."
 
 
+def _slate_keys(slate: DailySlate) -> tuple[str, ...]:
+    papers = (*slate.papers, *slate.overflow, *slate.unreviewed)[:TODAY_K]
+    return tuple(paper.stable_feed_key for paper in papers if paper.stable_feed_key)
+
+
+def remember_slate(db_path: Path, slate: DailySlate) -> None:
+    """Use the last default-window Today response's exact order in this process."""
+    global _visit
+    _visit = db_path, _slate_keys(slate)
+
+
+def _priority_keys(db_path: Path) -> tuple[str, ...]:
+    visit = _visit
+    if visit is not None and visit[0] == db_path:
+        return visit[1]
+    return _slate_keys(assemble_daily_slate(db_path=db_path, K=TODAY_K, lookback_hours=LOOKBACK_HOURS,
+                                           policy="analyzed"))
+
+
+def _scan_candidates(candidates: list[dict], priority: tuple[str, ...]) -> list[dict]:
+    by_key = {_candidate_key(cand): cand for cand in candidates}
+    return [by_key[key] for key in priority if key in by_key] + [
+        cand for cand in candidates[:SCAN_LIMIT] if _candidate_key(cand) not in priority
+    ]
+
+
 def plan(
-    candidates: list[dict], reviews: dict[str, Any], skip: Collection[str], *, only: set[str] | None = None,
+    candidates: list[dict], reviews: dict[str, Any], skip: Collection[str], *,
+    priority: tuple[str, ...] = (), only: set[str] | None = None,
 ) -> tuple[list[str], int]:
-    """``(keys to analyze, eligible results seen)`` over the top of the ranked pool."""
+    """``(keys to analyze, eligible results seen)`` with Today priority first."""
     keys: list[str] = []
     ready = eligible_seen = 0
-    for cand in candidates[:SCAN_LIMIT]:
+    for cand in _scan_candidates(candidates, priority):
         key = _candidate_key(cand)
         if not key or (cand.get("materialized_zotero_key") or "").strip():
             continue
@@ -127,11 +158,12 @@ def status(db_path: Path) -> dict[str, Any]:
     from zotero_summarizer.services.library import deep_review
 
     candidates = ranked_unhandled_candidates(db_path, lookback_hours=LOOKBACK_HOURS)
-    reviews = deep_review.usable_reviews()  # Same seam as the slate; the run stays current-only.
-    missing = {_candidate_key(cand) for cand in candidates[:SCAN_LIMIT]
+    priority = _priority_keys(db_path) if candidates else ()
+    reviews = deep_review.current_reviews()
+    missing = {_candidate_key(cand) for cand in _scan_candidates(candidates, priority)
                if not (cand.get("materialized_zotero_key") or "").strip() and review_entry(cand, reviews) is None}
     known = _review_failures.active(missing, db_path=db_path)
-    keys, ready = plan(candidates, reviews, known)
+    keys, ready = plan(candidates, reviews, known, priority=priority)
     transient = {key: reason for key, reason in _last_run_errors.copy().items() if key in missing}
     return {**failure_status(db_path=db_path, known=known, transient=transient), "ready": ready, "left": len(keys)}
 
@@ -152,17 +184,26 @@ def start(db_path: Path, *, limit: int, retry_failed: bool = False) -> bool:
     return True
 
 
-def schedule_on_startup(db_path: Path, *, limit: int, delay: float = STARTUP_DELAY_SECONDS) -> bool:
-    """Start a run ``delay`` seconds after launch; False when off (``limit`` <= 0)."""
+def schedule_on_startup(
+    db_path: Path, *, limit: int, delay: float = STARTUP_DELAY_SECONDS, after: Callable[[], None] | None = None,
+) -> bool:
+    """After startup imports, prepare all priority papers before launching prewarm."""
     if limit <= 0:
         return False
 
     def _start() -> None:
         try:
-            if start(db_path, limit=limit):
-                LOGGER.info("today preparation started at startup (limit=%d)", limit)
+            for _ in range(_STARTUP_LATCH_POLLS):
+                if _latch.try_start():
+                    _run(db_path, limit, startup=True)
+                    return
+                time.sleep(_POLL_SECONDS)
+            LOGGER.info("startup Today preparation deferred: another run is still active")
         except Exception:  # noqa: BLE001 — background-timer boundary; the next tick retries
-            LOGGER.exception("today preparation startup start failed")
+            LOGGER.exception("startup Today preparation failed")
+        finally:
+            if after is not None:
+                after()
 
     timer = threading.Timer(delay, _start)
     timer.daemon = True
@@ -170,22 +211,27 @@ def schedule_on_startup(db_path: Path, *, limit: int, delay: float = STARTUP_DEL
     return True
 
 
-def _run(db_path: Path, limit: int, *, only: set[str] | None = None) -> None:
+def _run(db_path: Path, limit: int, *, only: set[str] | None = None, startup: bool = False) -> None:
     global _active_paper
     error = None
     try:
         from zotero_summarizer.services.library import deep_review
 
         _last_run_errors.clear()
-        cands = ranked_unhandled_candidates(db_path, lookback_hours=LOOKBACK_HOURS)
-        titles = {_candidate_key(cand): cand.get("title") for cand in cands[:SCAN_LIMIT]}
+        with request_memo():
+            cands = ranked_unhandled_candidates(db_path, lookback_hours=LOOKBACK_HOURS)
+            priority = _priority_keys(db_path) if cands else ()
+            reviews = deep_review.current_reviews()
+        titles = {_candidate_key(cand): cand.get("title") for cand in _scan_candidates(cands, priority)}
         running = {key for key in titles if key and deep_review.status(key)["status"] == "running"}
         cooling_down = _review_failures.active(titles.keys(), db_path=db_path)
-        keys = plan(cands, deep_review.current_reviews(), running | cooling_down.keys(), only=only)[0][:limit]
+        planned, _ = plan(cands, reviews, running | cooling_down.keys(), priority=priority, only=only)
+        keys = planned[:max(limit, sum(key in priority for key in planned)) if startup else limit]
         counts: Counter[str] = Counter()
         durations: list[float] = []
         for index, key in enumerate(keys, start=1):
-            if key in _review_failures.active({key}, db_path=db_path):
+            if (deep_review.status(key)["status"] == "running" or deep_review.get_current_review(key) is not None
+                    or key in _review_failures.active({key}, db_path=db_path)):
                 continue  # Another worker may have finished since we planned this run.
             started = time.monotonic()
             _active_paper = key, {"total": len(keys), "index": index, "title": titles.get(key) or None,
@@ -245,4 +291,5 @@ def _prepare_one(db_path: Path, key: str) -> tuple[str, str | None]:
     return ("reviewed", None) if usable_review(entry) else ("failed", _REVIEW_FAILED)
 
 
-__all__ = ["LOOKBACK_HOURS", "SCAN_LIMIT", "TARGET_READY", "failure_status", "plan", "schedule_on_startup", "start", "status"]
+__all__ = ["LOOKBACK_HOURS", "SCAN_LIMIT", "TARGET_READY", "TODAY_K", "failure_status", "plan", "remember_slate",
+           "schedule_on_startup", "start", "status"]

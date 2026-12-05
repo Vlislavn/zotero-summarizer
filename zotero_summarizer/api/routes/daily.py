@@ -124,11 +124,12 @@ async def get_daily(K: int = 5, lookback_hours: int = 168, older: bool = False) 
             ),
             status_code=422,
         )
-    with request_memo():  # review currentness and the unhandled pool are computed once per request
+    with request_memo():  # review identity and the unhandled pool are shared within the request
+        db = _db_path()
         now = datetime.now(timezone.utc)
         slate_id = today_exposure.new_slate_id()
         slate = await asyncio.to_thread(
-            daily_select.assemble_daily_slate, db_path=_db_path(), K=K,
+            daily_select.assemble_daily_slate, db_path=db, K=K,
             lookback_hours=lookback_hours, policy="analyzed", now=now, older=older, slate_id=slate_id,
         )
         payload = _slate_to_payload(slate)
@@ -144,7 +145,9 @@ async def get_daily(K: int = 5, lookback_hours: int = 168, older: bool = False) 
             payload["card_preview"] = preview
             for paper in pending:
                 paper["bullets"] = bullets.get(paper["stable_feed_key"], [])
-        payload["preparation"] = await asyncio.to_thread(today_preparation.status, _db_path())
+        if not older and K == today_preparation.TODAY_K and lookback_hours == today_preparation.LOOKBACK_HOURS:
+            today_preparation.remember_slate(db, slate)
+        payload["preparation"] = await asyncio.to_thread(today_preparation.status, db)
         await asyncio.to_thread(_attach_saved_verdicts, payload["papers"])
         payload["funnel"].update(await asyncio.to_thread(daily_select.today_feed_counts, _db_path(), now=now))
         payload["awaiting_review_total"] = payload["funnel"].get("pool_total", 0)

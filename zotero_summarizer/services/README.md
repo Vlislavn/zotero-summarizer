@@ -56,6 +56,8 @@ rescoring, including the deferred post-corpus path, without disabling the cached
 gate or explicit training/rescore commands. Missing/incompatible required cached
 artifacts refuse startup in this mode. The default preserves ordinary launches;
 corpus import, RSS, job recovery and review prewarm keep their separate controls.
+When Today preparation is enabled at startup, it runs before both library prewarms;
+otherwise the prewarms keep their immediate startup schedule.
 
 `lifecycle.startup(background=False)` initializes dry-run clients/caches but
 does not resume persisted jobs, refresh RSS, train/rescore the gate, import the

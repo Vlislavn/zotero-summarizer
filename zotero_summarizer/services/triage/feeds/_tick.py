@@ -21,6 +21,7 @@ from zotero_summarizer.services.triage.feeds._common import (
     DaemonTickReport,
     TriagedCandidate,
     _load_config,
+    _shim_refusal_code,
     _tick_lock,
 )
 from zotero_summarizer.services.triage.feeds._gate import (
@@ -297,12 +298,14 @@ def run_daemon_tick(
     results = _TickResults(triaged=triaged, fast_rejected=fast_rejected, errors=errors,
                            gate_rejected=gate_rejected, library_skipped=library_dupes,
                            processed_dup_skipped=processed_dupes)
+    shim_codes = [code for _, error in errors if (code := _shim_refusal_code(error))]
     report = DaemonTickReport(
         tick_id=tick_id, fetched=len(raw), skipped_already_processed=skipped,
         skipped_processed_dedup=len(processed_dupes), skipped_library_dedup=len(library_dupes),
         triaged=len(triaged), fast_rejected=len(fast_rejected), gate_rejected=len(gate_rejected),
         scored=len(triaged) + len(fast_rejected) + sum(pred is not None for _, pred in gate_rejected),
         errors=len(errors), fatal_llm_error=fatal, marked_read=0, outcomes_resolved=0,
+        shim_refusals=len(shim_codes), shim_refusal_code=next(iter(shim_codes), None),
     )
     if not dry_run:
         record_tick_decisions(results, tick_id=tick_id, review_mode=review_mode)
@@ -312,6 +315,8 @@ def run_daemon_tick(
             sync_zotero_read_state(zotero_reader=zotero_reader, writer=writer, tick_id=tick_id)
         if flags.outcome_check_per_tick > 0 and zotero_reader is not None:
             report.outcomes_resolved = _resolve_due_outcomes(reader=zotero_reader, limit=flags.outcome_check_per_tick)
+    if report.shim_refusal_code:
+        LOGGER.warning("[%s] shim unavailable: %s", tick_id, report.shim_refusal_code)
     # Only the explicit reviewed Add path may materialize a feed candidate.
     # Today preparation analyzes top feed papers in place, without Zotero writes.
     if not dry_run and not defer_today:

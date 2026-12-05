@@ -21,6 +21,7 @@ from zotero_summarizer.services.triage.feeds._common import (
     _dim_value,
     _is_fatal_llm_error,
     _parse_year,
+    _shim_refusal_code,
     _triage_result_from_summary,
     get_state,
 )
@@ -31,10 +32,11 @@ def _triage_one(
     *,
     log_prefix: str,
     triage_llm: Any | None = None,
-) -> tuple[TriagedCandidate | None, str | None, bool]:
-    """Triage one feed item. Returns (candidate, error_msg, is_fatal).
+) -> tuple[TriagedCandidate | None, Exception | str | None, bool]:
+    """Triage one feed item. Returns (candidate, error, is_fatal).
 
-    `is_fatal` is True for endpoint/auth errors that will recur on every
+    Shim refusals retain the SDK error so the tick can count them by code.
+    `is_fatal` is True for other endpoint/auth errors that will recur on every
     subsequent call (401, connection error, etc.) — caller should abort.
 
     ``triage_llm`` optionally overrides the LLM provider for this scoring
@@ -68,8 +70,9 @@ def _triage_one(
         )
         return cand, None, False
     except Exception as exc:
-        fatal = _is_fatal_llm_error(exc)
-        return None, str(exc), fatal
+        if _shim_refusal_code(exc):
+            return None, exc, False
+        return None, str(exc), _is_fatal_llm_error(exc)
 
 
 def _score_survivors(
@@ -81,7 +84,7 @@ def _score_survivors(
 ) -> tuple[
     list[tuple[dict[str, Any], "TriagedCandidate"]],
     list[tuple[dict[str, Any], "TriagedCandidate"]],
-    list[tuple[dict[str, Any], str]],
+    list[tuple[dict[str, Any], Exception | str]],
     bool,
 ]:
     """LLM-score gate survivors CONCURRENTLY and partition the results.
@@ -102,14 +105,14 @@ def _score_survivors(
     """
     triaged_results: list[tuple[dict[str, Any], "TriagedCandidate"]] = []
     fast_rejected_results: list[tuple[dict[str, Any], "TriagedCandidate"]] = []
-    errors_results: list[tuple[dict[str, Any], str]] = []
+    errors_results: list[tuple[dict[str, Any], Exception | str]] = []
     fatal_seen = False
     if not to_triage:
         return triaged_results, fast_rejected_results, errors_results, fatal_seen
 
     workers = effective_llm_concurrency(provider, len(to_triage))
     LOGGER.info("[%s] scoring %d survivors with %d workers", tick_id, len(to_triage), workers)
-    outcomes: list[tuple[TriagedCandidate | None, str | None, bool] | None] = (
+    outcomes: list[tuple[TriagedCandidate | None, Exception | str | None, bool] | None] = (
         [None] * len(to_triage)
     )
     with ThreadPoolExecutor(max_workers=workers) as pool:

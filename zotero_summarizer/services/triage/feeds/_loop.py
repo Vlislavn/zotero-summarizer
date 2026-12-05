@@ -82,7 +82,7 @@ async def run_daemon_loop(
             )
             tick_count += 1
             LOGGER.info("tick %d: %s", tick_count, report.as_dict())
-            if report.errors or report.fatal_llm_error:
+            if report.fatal_llm_error or (report.errors and report.errors > report.shim_refusals):
                 raise RuntimeError(f"Feed tick {report.tick_id} failed: errors={report.errors}, fatal_llm_error={report.fatal_llm_error}")
             if max_ticks is not None and tick_count >= max_ticks:
                 break

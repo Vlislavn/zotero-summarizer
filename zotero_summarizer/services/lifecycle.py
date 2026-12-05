@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from pathlib import Path
 
 from zotero_summarizer.integrations.openalex import OpenAlexClient
 from zotero_summarizer.integrations.openalex_cache import OpenAlexCache
@@ -315,6 +316,23 @@ def _schedule_startup_rss_refresh(
     return True
 
 
+def _schedule_startup_reviews(config: GoalsConfig, app_state: RuntimeState, db_path: Path) -> bool:
+    from zotero_summarizer.services.library import deep_review_prewarm
+    from zotero_summarizer.services.library.review_fleet import prewarm as review_fleet_prewarm
+    from zotero_summarizer.services.triage import today_preparation
+
+    def _prewarm() -> None:
+        LOGGER.info("startup review prewarms: deep_review=%s review_fleet=%s",
+                    deep_review_prewarm.schedule_on_startup(config, app_state),
+                    review_fleet_prewarm.schedule_on_startup(config, app_state))
+
+    limit = config.quality_review.auto_on_tick_k if config.quality_review.enabled else 0
+    if today_preparation.schedule_on_startup(db_path, limit=limit, after=_prewarm):
+        return True
+    _prewarm()
+    return False
+
+
 def startup(override_model: str | None = None, *, background: bool = True) -> None:
     current_settings = settings()
     setup_logging()
@@ -379,30 +397,13 @@ def startup(override_model: str | None = None, *, background: bool = True) -> No
         ))
         auto_corpus_import_started = True
 
-    # Launch-time deep-review prewarm: background-compute the top-K not-yet-cached
-    # reviews so the first open is instant (gated by quality_review.prewarm_on_startup_k
-    # / ZS_DEEP_REVIEW_PREWARM_K). Local import mirrors _init_classifier_gate's lazy
-    # imports — keeps the startup module from depending on the library layer at load.
-    from zotero_summarizer.services.library import deep_review_prewarm
-    prewarm_scheduled = deep_review_prewarm.schedule_on_startup(config, app_state)
-
-    # Launch-time review-fleet prewarm: pre-decide a reading verdict for the same
-    # top-K picks (Confirm/Override instead of decide-from-scratch). Reuses the
-    # cached deep reviews the prewarm above warms, so it adds no extra model load.
-    from zotero_summarizer.services.library.review_fleet import prewarm as review_fleet_prewarm
-    review_fleet_scheduled = review_fleet_prewarm.schedule_on_startup(config, app_state)
-
-    # Today preparation otherwise starts only from a feed tick, and ``serve`` runs none.
-    from zotero_summarizer.services.triage import today_preparation
-    today_prep_scheduled = today_preparation.schedule_on_startup(
-        current_settings.triage_db_path,
-        limit=config.quality_review.auto_on_tick_k if config.quality_review.enabled else 0)
+    today_prep_scheduled = _schedule_startup_reviews(config, app_state, current_settings.triage_db_path)
 
     LOGGER.info(
         (
             "Startup complete config=%s timeout=%ss log_file=%s corpus_db=%s embedding_model=%s "
             "zotero_data_dir=%s interrupted_jobs=%s resumed_jobs=%s auto_corpus_import=%s "
-            "startup_rss_refresh=%s deep_review_prewarm=%s review_fleet_prewarm=%s today_preparation=%s triage_job_concurrency=%s"
+            "startup_rss_refresh=%s today_preparation=%s triage_job_concurrency=%s"
         ),
         current_settings.config_path,
         current_settings.summary_timeout_seconds,
@@ -414,8 +415,6 @@ def startup(override_model: str | None = None, *, background: bool = True) -> No
         resumed_jobs,
         auto_corpus_import_started,
         rss_refresh_scheduled,
-        prewarm_scheduled,
-        review_fleet_scheduled,
         today_prep_scheduled,
         current_settings.triage_job_concurrency,
     )

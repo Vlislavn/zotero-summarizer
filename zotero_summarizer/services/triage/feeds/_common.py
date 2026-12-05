@@ -14,6 +14,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator
 
+from openai import APIStatusError
+
 from zotero_summarizer.integrations._zotero_write_common import ZOTERO_KEY_ALPHABET
 from zotero_summarizer.integrations.app_rss import AppRssReader
 from zotero_summarizer.integrations.zotero_read import ZoteroReader
@@ -64,6 +66,8 @@ class DaemonTickReport:
     fatal_llm_error: bool = False  # an LLM endpoint/auth error that will recur
     elapsed_seconds: float = 0.0
     scored: int = 0  # scored decisions, excluding dedup, unscorable and errors
+    shim_refusals: int = 0  # included in errors
+    shim_refusal_code: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {**asdict(self), "elapsed_seconds": round(self.elapsed_seconds, 2)}
@@ -164,6 +168,20 @@ _FATAL_LLM_ERROR_SIGNALS = (
     "connection error",
     "cannot connect",
 )
+
+
+def _shim_refusal_code(error: Exception | str) -> str | None:
+    """Recognize status/code pairs from the shim's completion error body."""
+    if not isinstance(error, APIStatusError):
+        return None
+    if error.status_code == 429 and error.code in ("shim_budget", "queue_full"):
+        return error.code
+    if error.status_code == 503 and error.code in (
+        "pi_unavailable", "shim_unavailable", "pi_missing", "pi_destination_unverified",
+        "pi_auth_unverified", "pi_route_unverified", "route_account_changed",
+    ):
+        return error.code
+    return None
 
 
 def _is_fatal_llm_error(exc: BaseException) -> bool:

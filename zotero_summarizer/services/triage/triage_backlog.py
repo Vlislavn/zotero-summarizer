@@ -196,8 +196,8 @@ def _drain_worker() -> None:
     no caller to receive the exception, so it is recorded in the job status
     (``error``) for the UI rather than lost. A missing key / unreachable backlog
     provider (legacy path only) surfaces here as a job error — it never crashes
-    the app. Every other path lets errors surface via the per-tick ``errors``
-    counter.
+    the app. A shim refusal stops the drain with its code so it can be restarted
+    later. Other item failures still surface via the per-tick ``errors`` counter.
     """
     from zotero_summarizer.services.triage import feeds
     from zotero_summarizer.services._common import state
@@ -239,14 +239,17 @@ def _drain_worker() -> None:
                 # would re-fetch and spin to _MAX_TICKS.
                 _finish(error="fatal LLM error (endpoint/auth) — drain stopped", done=False)
                 return
+            if not gate_only and report.errors and report.shim_refusals > 0:
+                _finish(error=f"shim unavailable: {report.shim_refusal_code}", done=False)
+                return
             if int(report.fetched) == 0:
                 # No more unread items fetched → backlog drained.
                 drained = True
                 break
         # Re-score the slate so the freshly-drained rows rank consistently with
         # what was already there under the current gate — whether we fully
-        # drained or hit the safety cap, new rows were added either way. (Skipped
-        # on the fatal-LLM early return above, where the gate may be unusable.)
+        # drained or hit the safety cap, new rows were added either way. This
+        # post-pass is skipped on the fatal-LLM and shim-refusal early returns.
         with _LOCK:
             _STATE["phase_index"] = 3
         # Today stages can still find work in the existing pool on a zero-unread run.

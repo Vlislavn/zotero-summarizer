@@ -110,8 +110,16 @@ Reader failures propagate. Dry ticks do not refresh RSS, clear retryable errors,
 schedule retraining, record decisions, mark read, resolve outcomes or start
 automatic review/render work. Existing model/input caches may be read or warmed.
 Tick counts are accumulated in DaemonTickReport itself; dataclass serialization
-includes fatal_llm_error. The loop fails on exceptions or failed reports and
-removes its signal handlers on exit; zero ticks does no work.
+includes `fatal_llm_error` and counts recognized `shim_refusals` within `errors`.
+The worker uses the HTTP status and structured error code, not message text:
+429 `shim_budget` / `queue_full`; 503 `pi_unavailable` / `shim_unavailable`
+or launcher/route readiness codes (`pi_missing`, `pi_destination_unverified`,
+`pi_auth_unverified`, `pi_route_unverified`, `route_account_changed`). The tick
+logs one `shim unavailable: <code>` warning and leaves refused items unread for
+retry. If these are the only errors, `feeds serve` waits the regular
+`daemon_tick_seconds` before its next tick, without retrying within the tick.
+Other failed reports and exceptions still stop the loop, which removes its
+signal handlers on exit; zero ticks does no work.
 
 Weekly Feedback runs only when explicitly enabled for `feeds serve`. Owned
 SIGINT/SIGTERM during analysis drain the child and stop the daemon cleanly

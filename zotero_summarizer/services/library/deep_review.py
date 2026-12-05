@@ -393,9 +393,9 @@ def _review_worker(item: dict[str, Any], ctx: dict[str, Any], focus_prompt: str)
                     _write_one(item_key, _review_cache.keep_goal_board(entry, prior, ctx["config"].research_goals))
                     if entry.get("digest"):
                         _review_failures.clear(item_key)
-                        from zotero_summarizer.services.zotero.generated_notes import stage_current_digest
+                        from zotero_summarizer.services.zotero.generated_notes import try_stage_current_digest
                         _set_job_progress(item_key, {"phase": "note", "phase_label": "Preparing note proposal…"})
-                        stage_current_digest(item_key)
+                        try_stage_current_digest(item_key)
                 _try_rebuild_render(item_key)
         _set_job(item_key, status="ready", completed=1, progress={}, error=None, diagnostic=None)
     except Exception as exc:  # noqa: BLE001 — per-item background boundary

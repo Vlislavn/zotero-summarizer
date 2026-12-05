@@ -38,7 +38,7 @@ class _TickResults:
 
     triaged: list[tuple[dict[str, Any], TriagedCandidate]]
     fast_rejected: list[tuple[dict[str, Any], TriagedCandidate]]
-    errors: list[tuple[dict[str, Any], str]]
+    errors: list[tuple[dict[str, Any], Exception | str]]
     gate_rejected: list[tuple[dict[str, Any], Any]]
     library_skipped: list[dict[str, Any]]
     processed_dup_skipped: list[dict[str, Any]]
@@ -168,7 +168,7 @@ def run_triage_stage(
 ) -> tuple[
     list[tuple[dict[str, Any], TriagedCandidate]],
     list[tuple[dict[str, Any], TriagedCandidate]],
-    list[tuple[dict[str, Any], str]],
+    list[tuple[dict[str, Any], Exception | str]],
     bool,
 ]:
     """Triage the gate survivors; return (triaged, fast_rejected, errors, fatal_seen).
@@ -179,7 +179,7 @@ def run_triage_stage(
     """
     triaged_results: list[tuple[dict[str, Any], TriagedCandidate]] = []
     fast_rejected_results: list[tuple[dict[str, Any], TriagedCandidate]] = []
-    errors_results: list[tuple[dict[str, Any], str]] = []
+    errors_results: list[tuple[dict[str, Any], Exception | str]] = []
     fatal_seen = False
     if gate_only:
         LOGGER.info("[%s] gate_only: synthesising %d candidates from gate predictions",
@@ -264,11 +264,11 @@ def record_tick_decisions(results: _TickResults, *, tick_id: str, review_mode: b
                 reading_priority=pred.predicted_priority,
                 shap_contribs_json=_pack_review_payload(item),
             )
-        for item, err_msg in results.errors:
+        for item, error in results.errors:
             feeds_storage.record_decision(
                 conn, run_id=tick_id, feed_item=item,
                 decision=feeds_storage.DECISION_SKIPPED_ERROR,
-                decision_reason="triage_exception", error=err_msg,
+                decision_reason="triage_exception", error=str(error),
             )
         conn.commit()
 

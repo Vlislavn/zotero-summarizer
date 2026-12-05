@@ -115,12 +115,15 @@ structural ownership after native editors discard HTML comments.
 
 A completed review is published before its generated-note proposal is staged,
 using that exact current publication revision under the existing cache lock.
-Staging uses `generated_notes.stage_current_digest` directly. A goal-board update
-refreshes only an existing, unapproved preview of the replaced review for the
-same native target; it neither creates a first proposal nor writes to Zotero. The unconsumed
-compatibility digest-note entry is removed, not aliased. It is app-queue work only,
-never a native-write receipt. A queue failure
-preserves the independently accepted review but leaves the worker in error;
+Deep review stages through `generated_notes.try_stage_current_digest`: a busy
+`writer.target_identity()` or `pending_actions.stage()` logs once with a
+traceback and gets one retry after 0.25 s. A second lock warns that the proposal
+was left unstaged without failing the review or blocking its subsequent rebuild.
+A goal-board update refreshes only an existing, unapproved preview of the replaced
+review for the same native target; it neither creates a first proposal nor writes to
+Zotero. The unconsumed compatibility digest-note entry is removed, not aliased.
+It is app-queue work only, never a native-write receipt. Other staging failures
+preserve the accepted review but still leave the deep-review worker in error;
 confirmation/source/target/backup and uncertain-delivery gates are unchanged.
 
 Pending Reject commits generated audit and ordinary status changes together after validating the entire selection; a stale row or direct/mirror history refuses all selected changes.

@@ -13,6 +13,8 @@ previews share the generation boundary and carry cache-only TL;DR bullets. `funn
 counts today's persisted feed decisions, the ranked window and its exclusions, and
 older unhandled rows. `older=true` reads the backlog outside the same window, without
 exploration. The browser reveals the frozen order in pages; it does not rerank per page.
+A default-window K=15 recent response also remembers its first 15 keys in this
+process for future preparation runs; the GET does not start reviews.
 
 `POST /api/daily/events` (`_daily_events`) appends browser Today events (shown, dwell,
 review/link opens) through `services/triage/today_exposure`; the request model is the

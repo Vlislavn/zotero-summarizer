@@ -4,6 +4,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Current
 
 ## [Unreleased]
 
+- Today preparation reviews missing papers in the first 15 cards before other feed picks. Startup gives that slice priority over library prewarm; reviews you request still go first in the queue.
+- When the model shim refuses a feed item for budget, queue or readiness, `feeds serve` waits until its next tick instead of exiting. The legacy backlog drain stops and reports the reason, leaving refused items unread for retry.
+- A SQLite lock while preparing a review’s Zotero note proposal no longer skips the paper presentation rebuild or marks the saved review as failed.
+
 - `deep_review_context_window_tokens` enables whole-body review on non-lean OpenAI-compatible routes, including loopback shims; changed route/prompt inputs mark reviews outdated. Quality grades need four assessed checks (all for shorter rubrics).
 - Claim splitting protects list labels, initials and abbreviations; mixed duplicate verdicts force rechecks. Corrections retain and reverify required fields; reference stripping recognizes wrapped citations.
 

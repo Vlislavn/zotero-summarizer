@@ -37,10 +37,11 @@ ratings, with zero observed wanted rejects, or when the interval is degenerate. 
 uncovered rejects are inferred. This does not change the gate or shortlist.
 
 `today_preparation` keeps up to 20 eligible-or-pending candidates analyzed ahead
-of Today. `plan` walks the top 60 of `daily_select.ranked_unhandled_candidates`
-(168 h, existing trash/handled/dedup guards), reuses every current result
-(negative and `needs_pdf` placeholders included) and lists unreviewed stable feed
-keys. `start` runs one background thread per process (`_flight.FlightLatch`), one
+of Today. `plan` starts with the first 15 cards of the last default-window Today
+response in this process, or a fresh analyzed slate from `assemble_daily_slate`
+if there is no such visit. The top 60 in control order follow, without duplicates
+(168 h, existing trash/handled/dedup guards). The plan reuses every current result,
+including negative and `needs_pdf` results, and queues missing or outdated reviews. `start` runs one background thread per process (`_flight.FlightLatch`), one
 paper at a time: headless acquisition (`allow_headed_fallback=False`; browser only
 when `university_access.headless`), then the existing `deep_review` worker (started `background=True`: it queues behind any review the owner asks for and never takes the last pool slot) with a
 `pdf_overrides` path (`AcquireResult.as_override()`), or a `needs_pdf` placeholder when nothing (or only a web page)
@@ -49,8 +50,9 @@ configured cooldown, across runs and restarts. Other failures remain eligible;
 the last run's diagnostics are kept in process only for status and batch Retry.
 Preparation runs in whichever process ticks (the API's triage button or `feeds serve`);
 a one-shot `feeds tick` exits after at most the paper in flight. `status` derives
-`ready`/`left` from the cache, excluding cooling-down keys from `left`, and reports
-failures in the top 60. `failure_status` supplies the backlog poll with `running`,
+`ready`/`left` from current reviews only, like the worker. Outdated usable reviews
+can still display on Today but are not `ready` here. Cooling-down keys are excluded
+from `left`; failures are reported across the priority slice and control top 60. `failure_status` supplies the backlog poll with `running`,
 `failed`, `reason`, `provider`, `progress`, and the active `review_failures` map
 for feed cards without reading the plan or review cache. Both Today reads include
 `preparation.review_activity`: positions of waiting feed jobs, total waiting jobs
@@ -113,7 +115,10 @@ memory-safe, GPU-accelerated. Rows are written `triaged_pending` + marked read
 (`review_mode=False`). This scoring phase does not perform full-text analysis;
 the separate bounded `today_preparation` pass can start after a daemon tick or
 once after a drain only when `quality_review.auto_on_tick_k > 0`, and once ~30 s after server startup (`today_preparation.schedule_on_startup`,
-because `serve` runs no tick loop; same latch, a no-op when Today already has its target ready). Explicit per-paper Deep Review remains available.
+because `serve` runs no tick loop). Startup can exceed the normal per-run cap only
+to finish the eligible first 15 before the two library prewarms launch. If the latch
+is still busy after 30 s, the active run is left alone and prewarms are released.
+Explicit per-paper Deep Review remains available.
 **Fail-fast precondition:** the gate-only drain MANDATORILY needs a live
 classifier gate, so the `POST /api/daily/triage-backlog` route calls
 `services.readiness.require("classifier_gate")` first — a missing gate (e.g.
@@ -133,6 +138,10 @@ in this process. Manual and gate-install rescores still run unconditionally.
 Concurrency for the remaining LLM work (legacy drain / live daemon) is provider-aware: **1 for a
 local model**, the configured `TRIAGE_JOB_CONCURRENCY` for a remote one
 (`services.llm.concurrency.effective_llm_concurrency`).
+A recognized shim refusal stops the legacy LLM drain after the current tick.
+Refused items stay unread and job status shows `shim unavailable: <code>`
+unless an existing fatal endpoint/auth error took precedence. Rerun when the
+shim is ready. The ML-only drain and other error handling are unchanged.
 
 **Acquire-before-score rescue (`recover_abstractless_rescues`, `feeds/_rescue`).**
 Prestige-journal RSS (Nature/Science/Cell/NEJM/Annals) ships only a boilerplate
