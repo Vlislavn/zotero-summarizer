@@ -28,6 +28,7 @@ Product behavior: [docs/features.md](../../docs/features.md); placement: [docs/a
 | `pdf.py` · `pdf_fetch.py` | local PDF → analysis text via OnPrem `pdf_markdown=False`; OA PDF download with size/timeout/magic caps; `cached_path`/`valid_pdf_path` shared HTTP/browser cache naming and admission (not public-access provenance); `biorxiv_pdf_url` maps a bioRxiv/medRxiv `/content/` landing to `<landing>.full.pdf` (RSS mangles the preprint DOI, so Unpaywall/OpenAlex miss it) |
 | `browser_fetch.py` · `_browser_deadline.py` | institutional PDF acquisition with Patchright/Playwright Chromium and a persistent login profile; raw PDFs use `pdf_fetch.cached_path`, separate from `article_snapshot_path` · headless-session deadline watchdog |
 | `_browser_network.py` · `_browser_response.py` · `_browser_article.py` · `_article_pdf.py` | public-only loopback egress proxy · bounded CDP response capture + proxy auth · isolated-world `document.body` text collection · bounded text-only PDF writer (PyMuPDF Helvetica/`cjk`) |
+| `_interstitial.py` · `_pdf_table_rows.py` | shared unreadable-source text signatures (standalone challenge headings and controls qualify; incidental `CAPTCHA` in prose does not) · geometry-confirmed whitespace-only table-row repair for review bodies |
 | `llm.py` · `llm_callbacks.py` · `llm_models.py` | `LLMClient` protocol + `InstrumentedLLMClient` (logging, capability-gated JSON Schema via `build_response_format`; `with_larger_output()` → a sibling client with a doubled reply budget ≤ `OUTPUT_RETRY_CEILING`, used once by the review pipeline after `finish_reason=length`; none for verification clients) · completion-metadata guard that raises `LLMOutputTruncated` on `length`; `llm_models.py` lists provider models for the Settings picker (read-only, key already resolved); `llm.to_text` is the one LLM-reply→text coercion (`services._common` re-exports it) |
 | `llm_anthropic.py` · `_anthropic_http.py` | native Anthropic client (lazy `import anthropic`; `thinking_budget` ⇒ `thinking` + `max_tokens ≥ budget+1024`; temperature never sent) · no-auth native HTTP helpers · bridges terminal model/usage metadata to the same completion observer used by `CompletionGuard` for the [local model journal](../model_journal.md) |
 | `llm_transport.py` · `llm_requests.py` | request-owned destination/auth/headers for catalog and no-auth clients · explicit `RequestInventory` for verification calls · `begin_owned_invocation` takes the single-owner invocation lock and opens the request (shared by `CompletionGuard` and the Anthropic client) |
@@ -122,7 +123,8 @@ Product behavior: [docs/features.md](../../docs/features.md); placement: [docs/a
   `document.body` text nodes in a CDP isolated world (≤8 KiB chunks; byte/node/deadline limits) and fails closed on
   mutation, partial traversal, invalid/empty text or exhausted limits (never a prefix). `_article_pdf` writes a
   fixed-layout text-only PDF with source/page/output caps and a text round-trip check; `Page.printToPDF` is never
-  used. These caps do not bound Chromium's own memory or subresource traffic.
+  used. Wraps at spaces where possible, retaining the line cap for long unbroken tokens. These caps do not bound
+  Chromium's own memory or subresource traffic.
   Text the `cjk` font cannot draw is normalised first, not rejected: space separators (NBSP, thin space, …) → a plain
   space, invisible format characters (soft hyphen, zero-width space, BOM) dropped, compatibility forms via NFKC, minus
   sign → `-`, emoji and variation selectors dropped; any other character with no such form still fails loudly.
@@ -135,7 +137,9 @@ Product behavior: [docs/features.md](../../docs/features.md); placement: [docs/a
   fallback; not covering DNS, cookie reads or driver start. No driver pid → watchdog disarmed with a WARNING.
 - Snapshot cache keys: derivatives use `cache_dir/article-snapshots/<full SHA-256(raw URL)>.pdf`, reused only with
   `render_fallback=True` after the source-PDF cache check; captured publisher PDFs use `cache_dir/<first 16 hex
-  SHA-256(raw URL)>.pdf`. See [reading source boundary](../../docs/features.md#reading-reviews).
+  SHA-256(raw URL)>.pdf`. Browser acquisition refuses recognized interstitials before rendering DOM text or
+  publishing PDF bytes; cache hits receive the same text check and rejected files are not deleted.
+  See [reading source boundary](../../docs/features.md#reading-reviews).
 - Headed login: navigation/close failures return an explicit failed result and never create the completion marker (an
   existing marker records a completed flow, not valid authentication); non-public SSO destinations are blocked. Egress
   smoke: `ZS_BROWSER_EGRESS_SMOKE=1 KMP_DUPLICATE_LIB_OK=TRUE .venv/bin/pytest -q --forked
@@ -144,7 +148,8 @@ Product behavior: [docs/features.md](../../docs/features.md); placement: [docs/a
 ## PDF analysis text
 
 - `pdf.py` loads analysis text with `load_single_document(path, pdf_markdown=False)` (Markdown conversion interleaves
-  signs and super/subscripts); presentation keeps its own parser. Source-length budgets use the extracted length.
+  signs and super/subscripts); presentation keeps its own parser. Review-body extraction uses PyMuPDF layout only
+  to corroborate whole numeric rows; it joins existing lines, never substitutes text from another extractor.
 - Triage's `capture_pdf_source` hashes in 64 KiB reads before and after extraction/annotation reading; changed
   identity/content, malformed SDK data and read/hash/extraction failures raise before corpus/model work (ordinary
   changes only, not a hostile writer restoring identical bytes). SDK annotation URI tuples keep order and duplicates

@@ -46,6 +46,15 @@ export function cleanAbstract(abstract) {
   return stripNotice(decodeEntities(text));
 }
 
+const SENTENCES = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'sentence' }) : null;
+
+export function abstractLead(abstract) {
+  const text = cleanAbstract(abstract).replace(/\s+/g, ' ').trim();
+  if (!SENTENCES) return text.split(/([.!?]+(?:\s+|$))/).slice(0, 4).join('').trim();
+  const sentences = SENTENCES.segment(text)[Symbol.iterator]();
+  return `${sentences.next().value?.segment ?? ''}${sentences.next().value?.segment ?? ''}`.trim();
+}
+
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 // Decode HTML entities once, after tags are stripped ("H&amp;E" → "H&E"); never re-decodes "&amp;lt;".
 export function decodeEntities(text) {

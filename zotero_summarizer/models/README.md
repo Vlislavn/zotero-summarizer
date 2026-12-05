@@ -1,5 +1,7 @@
 # models — Pydantic contract (config + API shapes)
 
+Lean deep-review `lean_max_text_chars` is a cost ceiling (28,000 by default), not a fixed selection size when the provider declares `num_ctx`. `QualityEval` keeps the scientific letter separate from model self-grading: an insufficient assessment has an empty `grade` and `uncertain` band, with nullable `assessed_total` (checklist size) and `read_fraction` (rubric window share). A partial read can retain `not_assessed` per item. `QualityEval.overstatement_check` and `shadow_claim_check` record `ok` or `failed` independently of the grade; `null` means no outcome was recorded (including legacy reviews and checks not run).
+
 `quality_gate.mode` is a validated operational setting: `mark` (default) or `hide`.
 Override it with `ZS_QUALITY_GATE_MODE`; `quality_review.auto_quality_hide_bands`
 only contributes to the gate for grade C. The mode does not change review identity.
@@ -68,6 +70,14 @@ omitted keys to `model_fields_set`. Explicit empty inputs retain their presence;
 new-generation admission remains separate from legacy-compatible defaults.
 Intentional later assignment still has ordinary Pydantic tracking; this metadata
 is not authentication of an original raw response.
+
+`ProviderConfig.deep_review_context_window_tokens` is an optional per-provider
+input-token window that enables whole-body non-lean deep review, including a
+loopback OpenAI-compatible gateway. The explicit value participates in review
+identity, so changing it can make saved reviews outdated; when unset, legacy
+review fingerprints are preserved. Prompt/output reserves are subtracted before
+budgeting paper text. This is a review text budget, not a transport
+classification or a runtime model-load claim.
 
 `ProviderConfig.capabilities` is an optional declared set (`text`,
 `native_json_schema`), intersected with enabled adapter paths; omission preserves

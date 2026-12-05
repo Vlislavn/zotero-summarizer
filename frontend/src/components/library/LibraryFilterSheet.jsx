@@ -11,7 +11,7 @@ import { BANDS, BAND_LABEL, bandCounts, facetCounts, prestigeBucketCounts } from
 // carries a count only after a client-side facet changed (a collection or tag count is unknown until it loads).
 const EMOJI = /^\p{Extended_Pictographic}/u;
 const GOALS = [['high', 'Strong'], ['low', 'Weak']];
-const RIGOR = [['high', 'A/B'], ['low', 'C/D'], ['nr', 'Not reviewed']];
+const RIGOR = [['high', 'A/B'], ['low', 'C/D'], ['nr', 'No grade']];
 const CODE = [['found', 'Found'], ['none', 'No link'], ['nr', 'Not reviewed']];
 const PRESTIGE = [['high', 'high'], ['low', 'low'], ['new', 'new']];
 

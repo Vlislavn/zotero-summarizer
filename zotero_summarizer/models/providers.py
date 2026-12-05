@@ -56,6 +56,7 @@ class ProviderConfig(BaseModel):
     temperature: float = Field(default=0.0, ge=0, le=2)
     thinking_effort: Literal["off", "low", "medium", "high"] | None = None
     lean_deep_review: bool = Field(default=False)
+    deep_review_context_window_tokens: int | None = Field(default=None, ge=8192)
     max_sub_concurrency: int | None = Field(default=None, ge=1)
     num_ctx: int | None = Field(default=None, ge=512)
     keep_alive: int | None = Field(default=None)
@@ -67,6 +68,8 @@ class ProviderConfig(BaseModel):
         payload = handler(self)
         if self.capabilities is None:
             payload.pop("capabilities", None)
+        if self.deep_review_context_window_tokens is None:
+            payload.pop('deep_review_context_window_tokens', None)
         if self.auth_mode == 'legacy':
             payload.pop('auth_mode', None)  # retain legacy serialized identities
         return payload

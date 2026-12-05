@@ -51,7 +51,7 @@ def build_proposal(
         keys.append(item_key)
     review = _review_for(keys)
     quality = review.get("quality") or {}
-    digest = review.get("model_digest") or review.get("digest") or {}
+    digest = review.get("digest") or {}
     prov = review.get("provenance") or {}
     proposed = priority if priority is not None else (row.get("reading_priority") or "").strip() or None
     snapshot = {
@@ -61,7 +61,7 @@ def build_proposal(
         "surprise_score": row.get("surprise_score"),
         "corpus_affinity": row.get("corpus_affinity"),
         "model_version": row.get("model_version"),
-        "grade": quality.get("grade") or digest.get("grade") or None,
+        "grade": (digest.get("grade") if digest else quality.get("grade")) or None,
         "quality_band": quality.get("quality_band"),
         "read_decision": review.get("model_read_decision"),
         "review_freshness": (review.get("review_freshness") or {}).get("status"),

@@ -84,7 +84,7 @@ export default function ReviewZone({ deep, runner, sectionOverlay, itemKey, onFe
   const usable = hasUsableDigest(deep);
   // Card facts (#98) sit right under the verdict card; with no review yet they lead the zone.
   const showReview = reviewed && !running;
-  const facts = <PaperFactsCard cardKey={itemKey} variant="paper" rubric={deep?.quality?.rubric} />;
+  const facts = <PaperFactsCard cardKey={itemKey} variant="paper" quality={deep?.quality} />;
   return (
     <div className="space-y-3">
       {!showReview && facts}

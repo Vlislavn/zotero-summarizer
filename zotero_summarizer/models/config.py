@@ -213,7 +213,9 @@ class QualityReviewConfig(BaseModel):
     # 1-vs-3-vs-7 head-to-head). Phase 5 adds a self_consistency sweep axis to bench_deep_review.
     self_consistency_runs: int = Field(default=3, ge=1, le=7)
     lean_self_consistency_runs: int = Field(default=1, ge=1, le=7)
-    lean_max_text_chars: int = Field(default=12_000, ge=2_000)
+    # Cost ceiling, also the fallback when the provider has no declared context.
+    # The effective lean cap is bounded by the provider's context in _paper_body.text_cap.
+    lean_max_text_chars: int = Field(default=28_000, ge=2_000)
     batch_goal_summaries: bool = Field(default=True)
     unpaywall_email: str = Field(default="")
     # Phase A (SHADOW): also run the MiniCheck ENCODER claim-checker alongside the

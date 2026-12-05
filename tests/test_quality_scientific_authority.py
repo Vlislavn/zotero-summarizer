@@ -73,7 +73,7 @@ def test_evaluator_to_worker_cache_proposal_and_saved_note_share_grade(
         if assessment == "exception":
             raise RuntimeError("Synthetic independent evaluator failure")
         if assessment == "flag":
-            return QualityEval(grade="D", quality_band="flag", paper_type=paper_kind)
+            return QualityEval(grade="D", quality_band="flag", paper_type=paper_kind, coverage_applicable=4)
         return QualityEval(grade="", basis=assessment, paper_type=paper_kind,
                            quality_band="" if assessment == "non_paper" else "uncertain")
 

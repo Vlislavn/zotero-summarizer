@@ -27,6 +27,8 @@ preview must not start daemon workers (it used to linger for minutes). `goldense
 with an unknown snapshot prints one line (exit 2, points at `model-history`) and, on success,
 "Restart the daemon to load the restored model."
 
+`verify-deep-review` uses the same provider-context cap as the deep-review worker for lean routes.
+
 Each command group lives in its own module and owns both its handlers and its
 argparse registration. `__init__.build_parser()` just wires the groups together,
 so no single file holds the whole parser. `feeds tick --force-daily` was removed:

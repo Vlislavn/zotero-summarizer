@@ -201,19 +201,21 @@ class QualityEval(BaseModel):
     ``services.library.quality_eval`` (not the digest LLM). A coarse 3-band
     verdict — never a fine score — with the decomposed rubric + red flags that
     justify it, so it stays glassbox. ``uncertain`` = unavailable assessment or
-    self-consistency disagreement (human look)."""
+    insufficient checklist coverage or self-consistency disagreement (human look)."""
 
     quality_band: Literal["flag", "neutral", "highlight", "uncertain", ""] = Field(default="")
-    grade: str = Field(default="")  # A-D (may echo the digest grade)
-    rubric: Dict[str, str] = Field(default_factory=dict)  # check_name -> "yes"|"no"|"na"
+    grade: str = Field(default="")  # A-D; empty if not sufficiently assessed
+    rubric: Dict[str, str] = Field(default_factory=dict)  # yes | no | na | not_assessed
     evidence: Dict[str, str] = Field(default_factory=dict)  # check_name -> verbatim quote
     red_flags: List[str] = Field(default_factory=list)
     overstatements: List[str] = Field(default_factory=list)  # abstract claims unsupported in body
+    overstatement_check: Literal["ok", "failed"] | None = None  # None: no recorded outcome
     claim_grounding_rate: float = Field(default=0.0, ge=0.0, le=1.0)
     # SHADOW (Phase A): MiniCheck encoder support prob per headline claim, recorded
     # for the encoder-vs-LLM A/B. Empty unless `quality_review.shadow_claim_check`
     # is on; does NOT affect the band or overstatements.
     claim_support_probs: Dict[str, float] = Field(default_factory=dict)
+    shadow_claim_check: Literal["ok", "failed"] | None = None  # None: no recorded outcome
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     passes_agreed: int = Field(default=0)  # self-consistency runs that voted the final band
     passes_total: int = Field(default=0)   # total self-consistency runs (renders "N/M agree")
@@ -229,6 +231,8 @@ class QualityEval(BaseModel):
     coverage_standard: str = Field(default="")   # e.g. "TRIPOD+AI / PROBAST+AI"
     coverage_met: int = Field(default=0)
     coverage_applicable: int = Field(default=0)
+    assessed_total: Optional[int] = Field(default=None, ge=0)  # checklist size; applicable of total assessed
+    read_fraction: Optional[float] = Field(default=None, ge=0.0, le=1.0)  # rubric input chars / cleaned body chars
     coverage_fraction: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     missing_critical: List[str] = Field(default_factory=list)  # critical items not met
     # Critical items the self-verification 2nd pass OVERTURNED (first pass over-claimed

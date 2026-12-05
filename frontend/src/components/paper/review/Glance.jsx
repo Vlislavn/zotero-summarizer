@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { BAND_LABEL, gradeBasis, letterMuted, mutedReason } from './tones.js';
 import { rubricLabel } from './briefModel.js';
 import { metricView } from './metricModel.js';
+import { rigorDisplay } from './ReviewCoverage.jsx';
 
 // The paper at a glance, inside the verdict card: how well it is supported (grade,
 // checks met, flags), the numbers it reports, and its strength next to its weakness.
@@ -13,7 +14,7 @@ const GRADE_INK = { A: 'text-forest-800', B: 'text-sky-700', C: 'text-amber-800'
 const MUTED_INK = 'text-slate-500';
 const LEGEND_ID = 'quality-letter-legend';
 const LETTER_LEGEND = "Letter = share of this paper type's checks met with a quote. Green = also no critical gap and no "
-  + 'automatic warning. Model notes are suggestions to verify.';
+  + 'automatic warning. Unassessed items do not count as misses; an item can be out of scope or the review may not have read enough to judge it.';
 
 // The one-line legend behind the «?» next to the Rigor label.
 function LegendButton({ open, onToggle }) {
@@ -36,7 +37,8 @@ function ChecksBar({ met, applicable }) {
   );
 }
 
-function QualityTile({ grade, band, quality, redFlags }) {
+function QualityTile({ rigor, band, quality, redFlags }) {
+  const { grade, text } = rigor;
   const [legend, setLegend] = useState(false);
   const met = Number(quality?.coverage_met) || 0;
   const applicable = Number(quality?.coverage_applicable) || 0;
@@ -57,6 +59,7 @@ function QualityTile({ grade, band, quality, redFlags }) {
       <div className="mt-1 flex items-center gap-3" data-feedback-field="quality">
         {grade && <span title="Saved rigor grade" className={`font-display text-[40px] font-light leading-none ${muted ? MUTED_INK : GRADE_INK[grade] || 'text-slate-700'}`}>{grade}</span>}
         <div className="min-w-0 flex-1 space-y-1.5 text-[13px] leading-snug text-slate-700">
+          {text && <div>{text}</div>}
           {(basis || facts) && <div>{[basis, facts].filter(Boolean).join(' · ')}</div>}
           {basis && <ChecksBar met={met} applicable={applicable} />}
           {note && <div className={muted ? 'text-slate-600' : 'text-forest-800'}>{note}</div>}
@@ -141,14 +144,15 @@ function ProsCons({ strength, weakness }) {
  */
 export default function Glance({ digest, quality, grade, band, redFlags, isNonPaper, strength, weakness }) {
   const metrics = (digest?.parameters?.metrics || []).map((x) => String(x || '').trim()).filter(Boolean);
-  const showQuality = !isNonPaper && Boolean(grade || BAND_LABEL[band] || redFlags.length
+  const rigor = rigorDisplay(grade, quality);
+  const showQuality = !isNonPaper && Boolean(rigor.text || BAND_LABEL[band] || redFlags.length
     || gradeBasis(quality?.coverage_met, quality?.coverage_applicable));
   if (!showQuality && !metrics.length && !strength && !weakness) return null;
   return (
     <div role="group" aria-label="At a glance" className="mt-3 space-y-3 border-t border-slate-200/70 pt-3">
       {(showQuality || metrics.length > 0) && (
         <div className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
-          {showQuality && <QualityTile grade={grade} band={band} quality={quality} redFlags={redFlags} />}
+          {showQuality && <QualityTile rigor={rigor} band={band} quality={quality} redFlags={redFlags} />}
           {metrics.length > 0 && <MetricsTile metrics={metrics} />}
         </div>
       )}

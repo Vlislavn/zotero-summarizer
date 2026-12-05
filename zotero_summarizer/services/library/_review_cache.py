@@ -77,9 +77,14 @@ def _write_all(reviews: dict[str, Any], *, publication_key: str | None = None) -
 
 
 def _write_one(item_key: str, entry: dict[str, Any]) -> None:
-    """Publish a fresh revision even for A→B→A, without changing review DTOs."""
+    """Publish a fresh revision except when a placeholder would erase retained prose."""
+    from zotero_summarizer.services.library.review_eligibility import usable_review
+
     with review_publication_lock():
         reviews = _read_all()
+        # Inspect the retained bytes, not a currentness projection taken before locking.
+        if entry.get("needs_pdf") and usable_review(reviews.get(item_key)):
+            return
         reviews[item_key] = entry
         _write_all(reviews, publication_key=item_key)
 

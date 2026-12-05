@@ -78,8 +78,8 @@ def test_actual_cli_uses_current_runtime_role_and_thinking_owners(strategy, tmp_
         events.append(('default', profile.stage))
         return object()
 
-    def overridden(provider, model, *, enable_thinking):
-        events.append(('override', enable_thinking))
+    def overridden(provider, model, *, enable_thinking, no_transport_retries=False):
+        events.append(('override', enable_thinking, no_transport_retries))
         return object()
 
     def execute(settings, snapshot, received_config, profiles, build):
@@ -89,7 +89,8 @@ def test_actual_cli_uses_current_runtime_role_and_thinking_owners(strategy, tmp_
         assert profiles['map'].stage == ('feed' if strategy == 'map_reduce' else 'deep_review')
         assert (clients['map'] is clients['qa']) == (strategy != 'map_reduce')
         assert clients['reduce'] is not clients['qa']
-        assert events.count(('override', profiles['reduce'].provider.thinking_on)) == 1
+        assert [event[1:] for event in events if event[0] == 'override'] == [
+            (profiles['reduce'].provider.thinking_on, True)]
         return Path('a' * 32)
 
     monkeypatch.setattr(factory, 'build_client_for_stage', default)

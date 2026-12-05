@@ -109,7 +109,11 @@ _NUMBER_RE = re.compile(
     r"(?<![\d.%])(?:(?<!\w)[+-])?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:\s*(?:%|percent))?",
     re.IGNORECASE,
 )
-_CLAIM_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+")
+_CLAIM_SPLIT_RE = re.compile(
+    r"(?:\A(?:\d+|[A-Za-z]|[IVXLCDM]{2,}|[ivx]{2,})"
+    r"|\b(?:(?:[A-Za-z]\.)+[A-Za-z]|(?i:al|cf|dr|eq|etc|fig|mr|mrs|ms|no|pp|prof|ref|sec|st|vs)))\.\s+"
+    r"|(?P<boundary>(?<=[.!?;])\s+)"
+)
 
 
 def _claim_parts(path: str, value: Any) -> list[str]:
@@ -120,7 +124,15 @@ def _claim_parts(path: str, value: Any) -> list[str]:
     if isinstance(value, list):
         return [part for index, child in enumerate(value) for part in _claim_parts(f"{path}[{index}]", child)]
     rendered = str(value).strip()
-    return [f"{path}: {part}" for part in _CLAIM_SPLIT_RE.split(rendered) if part]
+    parts = []
+    start = 0
+    for match in _CLAIM_SPLIT_RE.finditer(rendered):
+        if match.lastgroup == "boundary":
+            parts.append(f"{path}: {rendered[start:match.start()]}")
+            start = match.end()
+    if start < len(rendered):
+        parts.append(f"{path}: {rendered[start:]}")
+    return parts
 
 
 def _claims(digest: PaperDigest) -> list[str]:

@@ -40,6 +40,9 @@ def should_auto_hide(
     """
     # L2 first (full-text evidence outranks the abstract-based LLM score when both exist).
     q = quality or {}
+    from zotero_summarizer.services.library._paper_type_checklists import effective_quality
+
+    q = effective_quality(q)
     grade = str(q.get("grade") or "").strip().upper()
     band = str(q.get("quality_band") or "").strip().lower()
     if grade and grade in hide_grades:

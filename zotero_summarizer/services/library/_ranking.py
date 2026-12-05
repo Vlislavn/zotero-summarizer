@@ -154,7 +154,9 @@ def _group_rank(rec: dict[str, Any], lift_must: bool) -> int:
 
 
 def _quality_share(rec: dict[str, Any]) -> float | None:
-    """The review's share of passed checklist items (0..1), or None without an applicable review."""
+    """The graded review's share of passed checklist items (0..1)."""
+    if not rec.get("quality_grade"):
+        return None
     met, applicable = rec.get("quality_met"), rec.get("quality_applicable")
     if not isinstance(met, (int, float)) or not isinstance(applicable, (int, float)) or applicable <= 0:
         return None

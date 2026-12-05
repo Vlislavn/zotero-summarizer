@@ -19,6 +19,10 @@ the check/publish flow and PR rules: [CONTRIBUTING.md](../CONTRIBUTING.md#check-
 
 `test_deep_review.py` and `test_deep_review_tiering.py` check that deep review
 publishes its digest and independent quality assessment without running the goal board.
+The Interpretation worker test checks that a no-PDF attempt leaves even an
+outdated usable review intact. The CLI and stage-cache tests check that
+OpenAI-compatible review clients request no SDK transport retries without
+changing cache reuse.
 
 ## Isolation
 
@@ -88,6 +92,9 @@ maximum are rejected.
 | `ZS_QUESTION_BROWSER_WAIT_SECONDS`, `ZS_OFFLINE_REVIEW_BROWSER_WAIT_SECONDS` | 30 |
 
 ## Evidence ladder
+
+Cache reader tests may seed a legacy placeholder directly; ordinary publication
+now refuses to replace a retained usable review with one.
 
 ```text
 ordinary tests → temporary app state + scripted integrations → machine contract

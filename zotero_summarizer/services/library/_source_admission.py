@@ -5,6 +5,7 @@ import re
 from xml.etree import ElementTree
 
 from zotero_summarizer.api.errors import APIError
+from zotero_summarizer.services.library.source_text import unreadable_source
 
 
 _DENIAL_HEADINGS = frozenset({
@@ -25,9 +26,13 @@ _BOT_CHALLENGE = re.compile(
 )
 
 
+def _nonblank_lines(text: str) -> str:
+    return '\n'.join(line.strip() for line in text.splitlines() if line.strip())
+
+
 def operational_template(text: str) -> str | None:
     """Recognize whole response envelopes, not words embedded in a paper."""
-    normalized = '\n'.join(line.strip() for line in text.strip().splitlines() if line.strip())
+    normalized = _nonblank_lines(text)
     match = _EDGE_TEMPLATE.fullmatch(normalized)
     if match and match['header'].casefold() in _DENIAL_HEADINGS:
         return 'edge_denial_template'
@@ -53,6 +58,17 @@ def operational_template(text: str) -> str | None:
     return None
 
 
+def _unusable(text: str, title: str = '') -> str | None:
+    template = operational_template(text)
+    if template or not unreadable_source(text, title):
+        return template
+    normalized = _nonblank_lines(text)
+    for match in _EDGE_TEMPLATE.finditer(normalized):
+        if match['header'].casefold() in _DENIAL_HEADINGS and normalized[match.end():match.end() + 1] in ('', '\n'):
+            return None  # a complete envelope inside other text is not the whole source
+    return 'unreadable_source'
+
+
 def admit_render_sources(content: dict, pdf_content: dict) -> None:
     """Admit selected presentation independently from the optional PDF Q&A body."""
     selected = str(content.get('full_text') or '')
@@ -63,7 +79,7 @@ def admit_render_sources(content: dict, pdf_content: dict) -> None:
     if content is pdf_content:
         return
     body = str(pdf_content.get('full_text') or '')
-    if body.strip() and operational_template(body) is None:
+    if body.strip() and _unusable(body) is None:
         content['qa_text'] = body
         content['render_sections'] = pdf_content.get('sections') or []
     else:
@@ -75,13 +91,13 @@ def admit_render_sources(content: dict, pdf_content: dict) -> None:
         }
 
 
-def admit_source(text: str) -> None:
+def admit_source(text: str, *, title: str = '') -> None:
     from zotero_summarizer.services.library._review_attempt import record
 
     record('original', text)
     if not text.strip():
         raise ValueError('Digest assessment requires non-empty source text')
-    template = operational_template(text)
+    template = _unusable(text, title)
     if template:
         raise APIError(
             error='source_unusable', message='The selected source is an operational response, not a paper',

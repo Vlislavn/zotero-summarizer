@@ -14,13 +14,9 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from zotero_summarizer.services.library._paper_body import _strip_references
-
-
 def _body(text: str) -> str:
-    """Strip the reference list (appendices after it stay) and join line wraps (keeps quotes readable)."""
-    t, _removed = _strip_references(text or "")
-    return re.sub(r"[ \t]*\n[ \t]*", " ", t)
+    """Join line wraps in the already reference-free body."""
+    return re.sub(r"[ \t]*\n[ \t]*", " ", text)
 
 
 def _quote(t: str, m: re.Match, width: int = 200) -> str:

@@ -23,19 +23,30 @@ import json
 import re
 import sqlite3
 import time
-from dataclasses import dataclass
+from concurrent.futures import Future
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from threading import Lock
+from typing import Any, Callable
 
 from zotero_summarizer.domain import normalize_doi
 from zotero_summarizer.integrations._zotero_read_common import _arxiv_id_from_url_or_doi
 from zotero_summarizer.services._common import LOGGER, settings
+from zotero_summarizer.services._io import write_json_atomic
 from zotero_summarizer.services.card._authors import author_facts
 from zotero_summarizer.services.card._code import code_facts
-from zotero_summarizer.services.card._fulltext import get_fulltext
+from zotero_summarizer.services.card._fulltext import FullText, get_fulltext
+from zotero_summarizer.services.card._literal_facts import collect_literal_facts
 from zotero_summarizer.services.card._published import method_checklist, published_facts
+from zotero_summarizer.services.card.evidence import _observe, _spans, empty_facts
+from zotero_summarizer.services.library import _paper_body, source_text
+from zotero_summarizer.services.library._flight import FlightLatch, run_in_background
 
-EXTRACTOR_VERSION = "card-facts-2"
+EXTRACTOR_VERSION = "card-facts-4"
+_refresh = FlightLatch()  # one migration job; do not queue a shelf of PDFs
+_flights_lock = Lock()
+_flights: dict[Path, Future[dict[str, Any]]] = {}
+_SLOT_STATUS = {"found": "found", "not_found": "no_match", "unreadable": "unavailable"}
 
 _DAY = 86400
 TTL_LIVENESS = 7 * _DAY      # code repo reachability
@@ -69,62 +80,131 @@ def _cache_path(stable_key: str) -> Path:
     return settings().card_facts_dir / f"{safe}.json"
 
 
-def _load_fresh(path: Path) -> dict[str, Any] | None:
-    """Return the cached facts only if the version matches and the shortest TTL
-    (code liveness) has not expired — so the cheap re-read never touches the network
-    or the PDF."""
+def _load(path: Path) -> dict[str, Any] | None:
     try:
         data = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return None
+    return data if isinstance(data, dict) and data else None
+
+
+def _fresh(data: dict[str, Any]) -> bool:
     if data.get("extractor_version") != EXTRACTOR_VERSION:
-        return None
+        return False
     code = data.get("code") or {}
     age = int(time.time()) - int(code.get("fetched_at") or 0)
-    if age > int(code.get("ttl") or TTL_LIVENESS):
-        return None
-    return data
+    return age <= int(code.get("ttl") or TTL_LIVENESS)
+
+
+def _retained(path: Path, embedded: dict | None) -> dict[str, Any] | None:
+    cached = _load(path)
+    if (embedded or {}).get("fulltext", {}).get("has_pdf") and not (cached or {}).get("fulltext", {}).get("has_pdf"):
+        return embedded
+    return cached or embedded
+
+
+def _complete_flight(path: Path, flight: Future, collect: Callable[[], dict[str, Any]]) -> None:
+    try:
+        flight.set_result(collect())
+    except BaseException as exc:
+        flight.set_exception(exc)  # all joiners settle, even if the owner failed
+    finally:
+        with _flights_lock:
+            del _flights[path]
+
+
+def read_facts(ref: PaperRef, embedded: dict | None = None) -> dict[str, Any]:
+    """Return retained facts now; refresh one stale card at a time without a queue."""
+    path = _cache_path(ref.stable_key)
+    with _flights_lock:
+        cached = _retained(path, embedded)
+        schedule = cached and not _fresh(cached) and path not in _flights and _refresh.try_start()
+        if schedule:
+            flight = _flights[path] = Future()
+    if not cached:
+        return collect_facts(ref)
+    if schedule:
+        def refresh():
+            try:
+                _complete_flight(path, flight, lambda: _collect(ref, path, cached))
+                flight.result()
+            finally:
+                _refresh.finish()
+
+        try:
+            run_in_background(refresh, name="card-facts-refresh")
+        except RuntimeError:
+            _complete_flight(path, flight, lambda: cached)
+            _refresh.finish()
+    return cached
 
 
 def _write(path: Path, facts: dict[str, Any]) -> None:
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(facts, ensure_ascii=False, indent=1))
+        write_json_atomic(path, facts, indent=1)
     except OSError as exc:
         LOGGER.info("card facts: cache write failed for %s: %s", path, exc)
 
 
+def _card_text_facts(full: FullText, ref: PaperRef, body: str, reference_free: str, *,
+                     offline: bool | None) -> dict[str, Any]:
+    readable = bool(full.pages and body.strip() and not source_text.unreadable_source(body, ref.title))
+    code = code_facts(replace(full, text=body) if readable else FullText(), ref.title, offline=offline)
+    records = collect_literal_facts(full.text, body if readable else "", full.pages, code=code)
+    slots = [dict(record, status=_SLOT_STATUS[record["status"]]) for record in records]
+    if not readable:
+        return {**empty_facts(has_pdf=False), "code": code, "slots": slots}
+
+    published, method = published_facts(reference_free), method_checklist(body)
+    spans = _spans({"pages": full.pages})
+    for fact in (*published.values(), *method.values(), code):
+        if quote := fact.get("evidence") or fact.get("url"):
+            if observation := _observe(spans, quote, source="rule"):
+                fact.update(observation)
+    return {"fulltext": {"has_pdf": True}, "published": published, "method_checklist": method,
+            "code": code, "slots": slots}
+
+
 def collect_facts(
     ref: PaperRef, *, abstract: str = "", offline: bool | None = None, force: bool = False,
+    embedded: dict | None = None,
 ) -> dict[str, Any]:
-    """Collect (or re-read) the cached facts for ``ref``. The second call for a live
-    paper returns from cache without any network or PDF work."""
+    """Re-read fresh facts or join the one in-flight collection for this key."""
     path = _cache_path(ref.stable_key)
-    if not force:
-        cached = _load_fresh(path)
-        if cached is not None:
+    with _flights_lock:
+        cached = _retained(path, embedded)
+        if not force and cached and _fresh(cached):
             return cached
+        flight = _flights.get(path)
+        owner = flight is None
+        if owner:
+            flight = _flights[path] = Future()
+    assert flight is not None
+    if owner:
+        _complete_flight(path, flight, lambda: _collect(ref, path, cached, abstract=abstract, offline=offline))
+    return flight.result()
 
+
+def _collect(ref: PaperRef, path: Path, prior: dict | None, *, abstract: str = "",
+             offline: bool | None = None) -> dict[str, Any]:
     full = get_fulltext(ref, abstract=abstract)
+    body, reference_free, _ = _paper_body.clean_views(full.text) if full.pages else ("", "", {})
+    facts = _card_text_facts(full, ref, body, reference_free, offline=offline)
+    if not facts["fulltext"]["has_pdf"] and prior:
+        return prior
+    author_text = full.text if facts["fulltext"]["has_pdf"] else abstract
+    facts.update(
+        stable_key=ref.stable_key, extractor_version=EXTRACTOR_VERSION, source_sha=full.source_sha,
+        paper={"key": ref.key, "title": ref.title, "arxiv_id": ref.arxiv_id, "doi": ref.doi},
+        authors=author_facts(author_text, doi=ref.doi, arxiv_id=ref.arxiv_id, title=ref.title),
+    )
+    facts["fulltext"].update(source=full.source, chars=full.chars)
     now = int(time.time())
-    facts: dict[str, Any] = {
-        "stable_key": ref.stable_key,
-        "extractor_version": EXTRACTOR_VERSION,
-        "source_sha": full.source_sha,
-        "paper": {"key": ref.key, "title": ref.title, "arxiv_id": ref.arxiv_id, "doi": ref.doi},
-        "fulltext": {
-            "source": full.source, "chars": full.chars, "has_pdf": bool(full.pdf_path),
-            "fetched_at": now, "ttl": TTL_ARTIFACTS,
-        },
-        "code": {**code_facts(full, ref.title, offline=offline), "fetched_at": now, "ttl": TTL_LIVENESS},
-        "published": {**published_facts(full.text), "fetched_at": now, "ttl": TTL_ARTIFACTS},
-        "method_checklist": {**method_checklist(full.text), "fetched_at": now, "ttl": TTL_ARTIFACTS},
-        "authors": {
-            **author_facts(full.text, doi=ref.doi, arxiv_id=ref.arxiv_id, title=ref.title),
-            "fetched_at": now, "ttl": TTL_HINDEX,
-        },
-    }
-    _write(path, facts)
+    for group in ("fulltext", "published", "method_checklist", "code", "authors"):
+        ttl = {"code": TTL_LIVENESS, "authors": TTL_HINDEX}.get(group, TTL_ARTIFACTS)
+        facts[group].update(fetched_at=now, ttl=ttl)
+    if facts["fulltext"]["has_pdf"]:
+        _write(path, facts)  # an unavailable collection must not shadow embedded evidence
     return facts
 
 

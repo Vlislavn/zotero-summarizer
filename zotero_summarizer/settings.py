@@ -203,6 +203,11 @@ class Settings:
         return self.data_dir / "models" / "nli-mdeberta"
 
     @property
+    def routing_change_log_path(self) -> Path:
+        """Append-only JSONL: every change of the deep-review route (when, old, new, source)."""
+        return self.data_dir / "routing-changes.jsonl"
+
+    @property
     def classifier_runs_log_path(self) -> Path:
         return self.data_dir / "classifier-runs.jsonl"
 

@@ -29,7 +29,9 @@ export function readTodayVisit() {
 // visit cache for navigation; a browser reload preserves only the recent pool.
 export function serializeTodayVisit(visit) {
   const { archive: _archive, ...recent } = visit;
-  return JSON.stringify(recent);
+  if (!recent.preparation?.review_activity) return JSON.stringify(recent);
+  const { review_activity: _activity, ...preparation } = recent.preparation;
+  return JSON.stringify({ ...recent, preparation });
 }
 
 // The same owner publishes Today and shared-reader feedback. A stale selection

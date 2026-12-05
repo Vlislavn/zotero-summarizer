@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache, wraps
 from importlib import import_module
@@ -17,10 +18,13 @@ from uuid import uuid4
 from zotero_summarizer import model_journal
 from zotero_summarizer.integrations.llm import LOGGER, InstrumentedLLMClient
 from zotero_summarizer.integrations.llm_callbacks import LLMOutputTruncated, observe_completions
+from zotero_summarizer.services._io import now_iso_z
 from zotero_summarizer.services.library import _call_guard, _review_journal
 
 
 _CURRENT: ContextVar[Attempt | None] = ContextVar('review_attempt', default=None)
+_FEED_WORKERS: dict[str, str] = {}
+_FEED_WORKERS_LOCK = threading.Lock()
 
 
 def identity(value: str) -> dict[str, Any]:
@@ -224,7 +228,7 @@ def record_retained_digest(digest: dict) -> None:
     journal_rule('digest', lambda: {'status': 'retained', **_review_journal.digest_fields(digest)})
 
 
-def _collect_completion(response, usage, completion) -> None:
+def _collect_completion(response, usage, completion, *, for_journal: bool = False) -> None:
     output = response.llm_output or {}
     usage.update(_token_counts(output.get('token_usage')))
     if response.generations and response.generations[0]:
@@ -236,6 +240,8 @@ def _collect_completion(response, usage, completion) -> None:
         metadata = getattr(getattr(generation, 'message', None), 'response_metadata', {}) or {}
         completion['model_version'] = metadata.get('model_name') or metadata.get('model') or output.get('model_name')
         completion['content_chars'] = len(generation.text)
+        if for_journal and hasattr(generation, 'message') and output.get('native_completion_source') != 'sdk_length_error':
+            completion['text'] = generation.text  # transient; only structural counts are projected
 
 
 def observed_client(client: Any, stage: str | None = None, *, journal_template: Any = None) -> Any:
@@ -263,7 +269,7 @@ class _ObservedClient:
         from zotero_summarizer.api.errors import APIError
 
         def once():
-            return _observe_call(lambda: call(client), self.client, self.stage, schema, self.journal_template,
+            return _observe_call(lambda: call(client), client, self.stage, schema, self.journal_template,
                                  paper=self.attempt.paper if self.attempt is not None else None,
                                  attempt_id=self.attempt.journal_id if self.attempt is not None else None)
 
@@ -348,7 +354,7 @@ def _observe_call(call, client, phase, schema, template, *, paper, attempt_id=No
     started = perf_counter()
     value, error = None, None
     try:
-        with observe_completions(lambda response: _collect_completion(response, usage, completion)):
+        with observe_completions(lambda response: _collect_completion(response, usage, completion, for_journal=paper is not None)):
             value = call()
     except Exception as exc:
         error = exc
@@ -357,6 +363,7 @@ def _observe_call(call, client, phase, schema, template, *, paper, attempt_id=No
         _review_journal.record_call(paper, phase, client, schema=schema, template=template, value=value,
                                     error=error, usage=usage, completion=completion,
                                     seconds=perf_counter() - started, attempt_id=attempt_id)
+        completion.pop('text', None)
     return value, usage, completion
 
 
@@ -375,11 +382,32 @@ def current_timings() -> dict[str, Any] | None:
     return attempt.timings() if attempt is not None else None
 
 
+def feed_worker_starts() -> dict[str, str]:
+    with _FEED_WORKERS_LOCK:
+        return _FEED_WORKERS.copy()
+
+
+@contextmanager
+def _track_feed_worker(key: str):
+    if not key.startswith('feed:'):
+        yield
+        return
+    started_at = now_iso_z()
+    with _FEED_WORKERS_LOCK:
+        _FEED_WORKERS[key] = started_at
+    try:
+        yield
+    finally:
+        with _FEED_WORKERS_LOCK:
+            if _FEED_WORKERS.get(key) == started_at:
+                _FEED_WORKERS.pop(key)
+
+
 def tracked_worker(worker):
     @wraps(worker)
     def run(item, *args, **kwargs):
         ctx = args[0] if args else kwargs.get('ctx', {})
-        with Attempt(max_in_flight=int(ctx.get('sub_concurrency') or 0)):
+        with _track_feed_worker(str(item['item_key'])), Attempt(max_in_flight=int(ctx.get('sub_concurrency') or 0)):
             config = ctx.get('config')
             if config is not None:
                 record('config', identity(config.model_dump_json()), kind='identity')

@@ -23,7 +23,7 @@ from zotero_summarizer import model_journal
 from zotero_summarizer.api.errors import APIError
 from zotero_summarizer.services._common import LOGGER, settings, state
 from zotero_summarizer.services.card import _ai, _consent, _store
-from zotero_summarizer.services.card.facts import PaperRef, collect_facts, resolve_ref
+from zotero_summarizer.services.card.facts import PaperRef, collect_facts, read_facts, resolve_ref
 
 CARD_VERSION = "card-v5-1"
 
@@ -59,8 +59,8 @@ def read_card(key: str, **ref_kwargs: Any) -> dict[str, Any]:
     boundary = _consent.card_boundary()
     cached = _store.load_fresh(ref.stable_key, generation_identity(boundary["model"]))
     if cached and cached.get("ai_available"):
-        return cached
-    facts = collect_facts(ref)
+        return {**cached, "facts": read_facts(ref, cached.get("facts"))}
+    facts = read_facts(ref)
     reason = _consent.unavailable_reason(boundary)
     return _facts_only(facts, boundary, reason if reason != "ok" else "not_generated")
 
@@ -94,11 +94,13 @@ def generate_card(key: str, *, consent_token: str | None = None, force: bool = F
     ref = resolve_ref(key, **ref_kwargs)
     boundary = _consent.record_consent(consent_token) if consent_token else _consent.card_boundary()
     identity = generation_identity(boundary["model"])
-    facts = collect_facts(ref)
+    cached = _store.load_fresh(ref.stable_key, identity)
+    facts = collect_facts(ref, embedded=cached.get("facts")) if cached else collect_facts(ref)
     reason = _consent.unavailable_reason(boundary)
     if reason != "ok":
         return _facts_only(facts, boundary, reason)
-    cached = _store.load_fresh(ref.stable_key, identity)
+    if cached:
+        cached = {**cached, "facts": facts}
     if cached and cached.get("ai_available") and not force:
         return cached
     blocked = _store.spend_blocked()

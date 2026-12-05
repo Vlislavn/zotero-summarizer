@@ -1,6 +1,16 @@
 // Pure derivations for the Today slate: who is visible, selectable and ticked.
 import { VISIT_LIMIT } from '../../utils/todayVisit.js';
 
+// A fresh selection already includes status. Use it until the next status read;
+// do not revive its queue after a failed or offline poll.
+export function reviewPreparation(visit, query) {
+  if (query.isError || query.fetchStatus === 'paused') return null;
+  if (visit?.preparation?.review_activity && Date.parse(visit.createdAt) > query.dataUpdatedAt) {
+    return visit.preparation;
+  }
+  return query.data?.preparation;
+}
+
 export function browseMembers(visit, older = false) {
   const snapshot = older ? visit?.archive : visit;
   const rows = older ? snapshot?.rows ?? [] : [...(visit?.overflow ?? []), ...(visit?.unreviewed ?? [])];

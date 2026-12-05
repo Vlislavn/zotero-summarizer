@@ -24,7 +24,7 @@ from typing import Any
 from zotero_summarizer.models.providers import resolve_stage
 from zotero_summarizer.services._common import LOGGER, state
 from zotero_summarizer.services._io import now_iso
-from zotero_summarizer.services.library import _review_failures
+from zotero_summarizer.services.library import _review_attempt, _review_failures
 from zotero_summarizer.services.library._flight import FlightLatch, run_in_background
 from zotero_summarizer.services.triage.daily_select import ranked_unhandled_candidates
 from zotero_summarizer.services.triage.daily_select._recommendation import recommendation, review_entry
@@ -90,6 +90,18 @@ def _live_progress() -> dict[str, Any] | None:
     return {**snapshot, "step": step} if step else snapshot.copy()
 
 
+def _review_activity() -> dict[str, Any]:
+    from zotero_summarizer.services.library import deep_review
+
+    started = _review_attempt.feed_worker_starts()
+    waiting = deep_review._QUEUE.waiting_keys()
+    return {
+        "waiting": len(waiting),
+        "positions": {key: i for i, key in enumerate(waiting, start=1) if key.startswith("feed:")},
+        "started": started,
+    }
+
+
 def failure_status(*, db_path: Path, known: dict[str, str] | None = None,
                    transient: dict[str, str] | None = None) -> dict[str, Any]:
     """Preparation status without ranking or review-cache reads."""
@@ -106,7 +118,8 @@ def failure_status(*, db_path: Path, known: dict[str, str] | None = None,
         reason = reason.replace(" Retry.", " Retry later.", 1)
     running = _latch.is_running()
     return {"running": running, "failed": len(reasons), "reason": reason, "provider": provider,
-            "review_failures": known, "progress": _live_progress() if running else None}
+            "review_failures": known, "progress": _live_progress() if running else None,
+            "review_activity": _review_activity()}
 
 
 def status(db_path: Path) -> dict[str, Any]:

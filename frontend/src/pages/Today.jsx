@@ -14,7 +14,7 @@ import useTodaySlate from '../components/today/useTodaySlate.js';
 import useTodayEvidence from '../components/today/useTodayEvidence.js';
 import useTodayRenewal from '../components/today/useTodayRenewal.js';
 import useTriageBacklog from '../components/today/useTriageBacklog.js';
-import { pickMembers } from '../components/today/todaySlate.js';
+import { pickMembers, reviewPreparation } from '../components/today/todaySlate.js';
 import TodayHeader from '../components/today/TodayHeader.jsx';
 import { ErrorBanners, StatusBanners } from '../components/today/TodayBanners.jsx';
 import TodayPlaceholders from '../components/today/TodayPlaceholders.jsx';
@@ -65,9 +65,11 @@ export default function Today() {
   };
   const llmEnabled = status?.llm?.enabled !== false;
   const { renewResult, startRenewal } = useTodayRenewal(view);
-  const triage = useTriageBacklog(enabled, view.refresh);
+  const watchingReviews = [...picked.visible, ...older].some(({ paper }) => paper.role === 'unreviewed');
+  const triage = useTriageBacklog(enabled, view.refresh, watchingReviews);
   const evidence = useTodayEvidence(enabled, view.visit, triage.query);
   const preparation = triage.status?.preparation;
+  const reviewStatus = reviewPreparation(view.visit, triage.query);
   const preparing = preparation?.running ? null : preparationProgressText(view.visit?.preparation);
 
   if (task) return <TodayTask task={task} location={location} />;
@@ -90,7 +92,7 @@ export default function Today() {
         onCollection={setAddCollectionKey} busy={view.busy} llmEnabled={llmEnabled} onCommit={commit}
         onClear={() => setSelected(new Set())} />}
       <TodayCardList visible={picked.visible} view={view} listRef={listRef} decideCard={decideCard}
-        llmEnabled={llmEnabled} evidence={evidence.factsByKey} reviewFailures={preparation?.review_failures}
+        llmEnabled={llmEnabled} evidence={evidence.factsByKey} preparation={reviewStatus} reviewFailures={preparation?.review_failures}
         onShowAll={() => setFeedFilter('')} />
       {preparing && <p role="status" className="mt-3 text-xs text-slate-600">{preparing}</p>}
     </>}
@@ -104,7 +106,7 @@ export default function Today() {
         <p className="my-2">Showing {older.length.toLocaleString()} of {archive.funnel.pool_total.toLocaleString()} older papers.
           {archive.funnel.displayable < archive.funnel.pool_total && ' Duplicate titles and review exclusions are not shown.'}</p>
         {older.length > 0 && <TodayCardList visible={older} label="Older papers" view={view} decideCard={decideCard}
-          llmEnabled={llmEnabled} evidence={evidence.factsByKey} reviewFailures={preparation?.review_failures} />}
+          llmEnabled={llmEnabled} evidence={evidence.factsByKey} preparation={reviewStatus} reviewFailures={preparation?.review_failures} />}
         {moreOlder > 0 && <ShowMore count={moreOlder} onClick={() => view.reveal(true)} />}
       </>}
     </section>}

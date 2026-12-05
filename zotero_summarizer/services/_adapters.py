@@ -79,6 +79,7 @@ def build_llm(
     request_owner: Any = None,
     local_only: bool = False,
     no_auth: bool = False,
+    no_transport_retries: bool = False,
 ) -> InstrumentedLLMClient:
     from zotero_summarizer.integrations.llm_callbacks import CompletionGuard
 
@@ -115,6 +116,8 @@ def build_llm(
         verbose=False,
         callbacks=[guard],
     )
+    if no_transport_retries:
+        kwargs["max_retries"] = 0
     if extra_body:
         kwargs["extra_body"] = extra_body
     if request_timeout_seconds is not None:
@@ -151,7 +154,7 @@ def build_llm(
     def rebuild(larger: int) -> InstrumentedLLMClient:
         return build_llm(model_url, model_name, api_key, larger, temperature=temperature, extra_body=extra_body,
                          request_timeout_seconds=request_timeout_seconds, structured_output=structured_output,
-                         local_only=local_only, no_auth=no_auth)
+                         local_only=local_only, no_auth=no_auth, no_transport_retries=no_transport_retries)
 
     return InstrumentedLLMClient(inner, structured_output=structured_output,
                                  verification_guard=guard if verification else None,

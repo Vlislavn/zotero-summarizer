@@ -7,7 +7,7 @@ from fastapi.responses import PlainTextResponse
 
 from zotero_summarizer.api.errors import APIError
 from zotero_summarizer.models.providers import ProviderConfig
-from zotero_summarizer.services.llm import jev_engine, model_list, operational_check, connections, connection_credentials, connection_test, step_history
+from zotero_summarizer.services.llm import jev_engine, model_list, operational_check, connections, connection_credentials, connection_test, step_history, routing_change
 from zotero_summarizer.models.connections import ChecklistEngineTest, RegisterConnection, ConnectionSelection, ReplaceConnectionCredential, ModelTestRequest, TaskModelsTestRequest
 
 router = APIRouter()
@@ -21,6 +21,14 @@ router.add_api_route("/api/admin/llm-check", operational_check.check_stages, met
 router.add_api_route("/api/admin/llm-reachability", operational_check.check_reachability, methods=["GET"])
 # Median time + last success per step from logs the app already writes (Settings models table).
 router.add_api_route("/api/llm/step-history", step_history.step_history, methods=["GET"])
+
+
+def deep_review_route_notice() -> dict:
+    """One plain sentence when the deep-review route changed in the last days (else null)."""
+    return {"notice": routing_change.notice()}
+
+
+router.add_api_route("/api/llm/routing-change", deep_review_route_notice, methods=["GET"])
 
 
 async def list_provider_models(provider: ProviderConfig) -> dict:

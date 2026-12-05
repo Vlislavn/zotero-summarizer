@@ -67,6 +67,13 @@ def review_observations(
     })
     if matched:
         review["quality_origin"] = "current_entry"
+        if digest_usable:
+            window = entry.get("text_window")
+            if isinstance(window, dict):
+                review["text_window"] = {key: window[key] for key in ("body", "cap", "whole_body") if key in window}
+            basis = (entry.get("digest") or {}).get("basis")
+            if basis in {"abstract", "abstract_only", "map_reduce"}:
+                review["digest_basis"] = basis
     return observed
 
 

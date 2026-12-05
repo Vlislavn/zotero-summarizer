@@ -148,8 +148,12 @@ def _layout_lines(text: str, maximum_pages: int) -> list[str]:
                 raise ValueError("text contains an unsupported control character")
             for char in _renderable(source_char):
                 if len(current) >= _MAX_LINE_CHARS:
-                    _append_line(lines, "".join(current), maximum_lines)
-                    current = []
+                    line = "".join(current)
+                    # Keep whitespace in the PDF text round-trip; only split a word
+                    # if it cannot fit on a line of its own.
+                    split = (line.rfind(" ") + 1 or len(line)) if char != " " else len(line)
+                    _append_line(lines, line[:split], maximum_lines)
+                    current = list(line[split:])
                 current.append(char)
         _append_line(lines, "".join(current), maximum_lines)
 

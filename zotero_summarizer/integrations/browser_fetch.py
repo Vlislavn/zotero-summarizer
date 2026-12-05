@@ -36,7 +36,9 @@ from urllib.parse import urljoin
 
 from zotero_summarizer.integrations._browser_article import (
     article_text_limit,
+    browser_cache_hit,
     collect_article_text,
+    interstitial_pdf,
     render_text_pdf,
     validate_article_timeout,
 )
@@ -49,7 +51,8 @@ from zotero_summarizer.integrations._browser_deadline import SessionDeadline
 from zotero_summarizer.integrations._browser_network import public_browser_options
 from zotero_summarizer.integrations.app_rss import validate_rss_url
 
-from zotero_summarizer.integrations.pdf_fetch import _DEFAULT_MAX_BYTES, cached_path, valid_pdf_path
+from zotero_summarizer.integrations._interstitial import unreadable_source
+from zotero_summarizer.integrations.pdf_fetch import _DEFAULT_MAX_BYTES, cached_path
 
 LOGGER = logging.getLogger(__name__)
 
@@ -193,6 +196,8 @@ def _article_text_pdf(page: Any, max_bytes: int, timeout: float) -> bytes:
         raise ValueError("article text contains invalid Unicode") from exc
     if source_size > text_limit:
         raise ValueError("article text exceeds max_bytes")
+    if unreadable_source(text):
+        return b""
     return render_text_pdf(text, max_bytes=max_bytes)
 
 
@@ -246,10 +251,10 @@ def fetch_pdf_via_browser(
     cache_dir = cache_dir.expanduser()
     cache_dir.mkdir(parents=True, exist_ok=True)
     final_path = cached_path(url, cache_dir)
-    if valid_pdf_path(final_path, max_bytes=max_bytes):
+    if browser_cache_hit(final_path, max_bytes=max_bytes):
         return final_path
     article_path = article_snapshot_path(url, cache_dir)
-    if render_fallback and valid_pdf_path(article_path, max_bytes=max_bytes):
+    if render_fallback and browser_cache_hit(article_path, max_bytes=max_bytes):
         return article_path
 
     sync_playwright, error_class = _load_playwright()
@@ -266,7 +271,7 @@ def fetch_pdf_via_browser(
     finally:
         _BROWSER_LOCK.release()
 
-    if not _looks_pdf(output.body, max_bytes=max_bytes):
+    if not _looks_pdf(output.body, max_bytes=max_bytes) or (not output.is_rendered_text and interstitial_pdf(output.body)):
         return None
     cache_path = article_path if output.is_rendered_text else final_path
     if output.is_rendered_text:
@@ -294,10 +299,10 @@ def render_article_pdf(
     cache_dir = cache_dir.expanduser()
     cache_dir.mkdir(parents=True, exist_ok=True)
     source_pdf_path = cached_path(url, cache_dir)
-    if valid_pdf_path(source_pdf_path, max_bytes=max_bytes):
+    if browser_cache_hit(source_pdf_path, max_bytes=max_bytes):
         return source_pdf_path
     final_path = article_snapshot_path(url, cache_dir)
-    if valid_pdf_path(final_path, max_bytes=max_bytes):
+    if browser_cache_hit(final_path, max_bytes=max_bytes):
         return final_path
 
     timeout = validate_article_timeout(timeout)
@@ -336,7 +341,7 @@ def render_article_pdf(
     finally:
         _BROWSER_LOCK.release()
 
-    if not _looks_pdf(body, max_bytes=max_bytes):
+    if not _looks_pdf(body, max_bytes=max_bytes) or (captured_pdf and interstitial_pdf(body)):
         return None
     cache_path = source_pdf_path if captured_pdf else final_path
     if not captured_pdf:

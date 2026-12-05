@@ -7,6 +7,7 @@ import { reviewSource, deriveReview, isLegacyGradeOnly, isEmptyReview } from './
 import { groundedField } from './grounded.jsx';
 import { ReadingFolds } from './ReadingFolds.jsx';
 import { CardSections } from './CardSections.jsx';
+import { ReadCoverage, rigorDisplay } from './ReviewCoverage.jsx';
 
 // Why a stored review is outdated, in plain language (the identity/audit reason
 // codes come from the server's review_freshness). A stale review is SHOWN with
@@ -42,10 +43,14 @@ function FreshnessBadge({ freshness, onRegenerate }) {
 }
 
 // Legacy cache (pre-digest): show the old grade, nudge a re-run.
-function LegacyGrade({ quality, flat }) {
+function LegacyGrade({ deep, quality, flat }) {
+  const rigor = rigorDisplay(quality.grade, quality);
   return (
     <div className={`text-[13px] text-slate-600 ${flat ? 'review-reading' : ''}`}>
-      <Chip tone={gradeTone(quality.grade, quality.quality_band)}>{['Rigor ' + quality.grade, qualityBasis(quality)].filter(Boolean).join(' · ')}</Chip>
+      <ReadCoverage window={deep.text_window} quality={quality} />
+      {rigor.grade ? <Chip tone={gradeTone(rigor.grade, quality.quality_band)}>
+        {[`Rigor ${rigor.grade}`, rigor.text, qualityBasis(quality)].filter(Boolean).join(' · ')}
+      </Chip> : <span>{rigor.text}</span>}
       {quality.verdict ? <span className="ml-2">{quality.verdict}</span> : null}
       <div className="mt-1 text-[11px] text-slate-400">Older review — re-run for the new digest.</div>
     </div>
@@ -79,6 +84,7 @@ function ReviewColumn({ deep, model: m, flat, compact, facts, evidence, methodCa
     <div className="review-prose text-slate-800">
       <div className={reading}>
         <FreshnessBadge freshness={deep.review_freshness} onRegenerate={onRegenerate} />
+        <ReadCoverage window={deep.text_window} quality={deep.quality} basis={m.digest?.basis} />
         {/* Code repository, pulled to the very top (the first thing you want when
             deciding to reproduce). Full surfaces only — the compact Library card
             stays clean. Older cached reviews have no code_link → renders nothing. */}
@@ -113,7 +119,7 @@ export default function PaperReview({ deep, compact = false, flat: requestedFlat
   if (!deep) return null;
   const flat = requestedFlat && !compact;
   const source = reviewSource(deep);
-  if (isLegacyGradeOnly(source)) return <LegacyGrade quality={source.quality} flat={flat} />;
+  if (isLegacyGradeOnly(source)) return <LegacyGrade deep={deep} quality={source.quality} flat={flat} />;
   if (isEmptyReview(source)) return null;
   return <ReviewColumn deep={deep} model={deriveReview(source, sectionOverlay)} flat={flat} compact={compact}
     facts={facts} evidence={evidence} methodCard={methodCard} onRegenerate={onRegenerate} goalBoardKey={goalBoardKey} />;

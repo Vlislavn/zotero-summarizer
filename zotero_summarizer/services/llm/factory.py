@@ -56,8 +56,11 @@ def resolve_stage_client(
     if enable_thinking is None:
         client = build_client_for_stage(resolved)
     else:
+        # The feed/no-thinking variant also serves map-reduce review stages.
+        review = stage == "deep_review" or (stage == "feed" and not enable_thinking)
         client = build_client_for_provider(
-            resolved.provider, resolved.model, enable_thinking=enable_thinking
+            resolved.provider, resolved.model, enable_thinking=enable_thinking,
+            **({"no_transport_retries": True} if review else {}),
         )
     with runtime_state._stage_clients_lock:
         if generation == runtime_state._stage_clients_generation:
@@ -148,6 +151,7 @@ def build_client_for_provider(
     provider: ProviderConfig, model: str, *, enable_thinking: bool | None = None,
     verification: bool = False, local_only: bool = False,
     request_timeout_seconds: float | None = None, memory_probe: bool = False,
+    no_transport_retries: bool = False,
 ) -> LLMClient:
     """Construct a client; explicit deadlines remain capped by the summary budget.
 
@@ -196,6 +200,8 @@ def build_client_for_provider(
 
         max_tokens = min(max_tokens, PROBE_MAX_TOKENS)
     if provider.type == ProviderType.openai:
+        if no_transport_retries:
+            verification_options['no_transport_retries'] = True
         extra_body = apply_effort_openai(provider.thinking_effort, provider.extra_body)
         if provider.num_ctx is not None:
             extra_body = {**(extra_body or {}), "num_ctx": provider.num_ctx}
@@ -241,5 +247,7 @@ def build_client_for_provider(
 
 def build_client_for_stage(resolved: ResolvedStage, *, verification: bool = False) -> LLMClient:
     """Build the client for a stage already resolved to provider+model."""
-    return build_client_for_provider(resolved.provider, resolved.model,
-                                     **({"verification": True} if verification else {}))
+    options = {"verification": True} if verification else {}
+    if resolved.stage == "deep_review":
+        options["no_transport_retries"] = True
+    return build_client_for_provider(resolved.provider, resolved.model, **options)

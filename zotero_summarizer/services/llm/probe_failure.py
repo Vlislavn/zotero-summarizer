@@ -4,6 +4,16 @@ import httpx
 from zotero_summarizer.api.errors import APIError, LLMTimeoutError
 
 
+def is_transient_inference_failure(error: Exception) -> bool:
+    """Eligible for a bounded retry where the caller owns the retry policy."""
+    if isinstance(error, APIError) and error.error == 'review_provider_unavailable':
+        observation = error.details  # the observed client already classified the native failure
+    else:
+        observation = failure_observation(error, {'invalid_events': False, 'coherent': False})
+    return (observation.get('http_status') in (408, 429, 500, 502, 503, 504)
+            or observation.get('reason_code') in ('inference_timeout', 'inference_transport_error'))
+
+
 def catalog_observation(error):
     cause = error.__cause__ or error
     observed = failure_observation(cause, {'invalid_events': False, 'coherent': False})

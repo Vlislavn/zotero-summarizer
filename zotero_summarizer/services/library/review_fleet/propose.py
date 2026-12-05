@@ -34,6 +34,7 @@ from zotero_summarizer.models.triage import ProposedVerdict, QualityEval
 from zotero_summarizer.services._io import now_iso_z
 from zotero_summarizer.services.library import source_text
 from zotero_summarizer.services.library._concern_dedupe import dedupe_concerns
+from zotero_summarizer.services.library._paper_type_checklists import effective_quality
 
 # Grades that read as "this is a strong paper" for the verdict lift.
 _HIGH_GRADES = frozenset({"A", "B"})
@@ -193,9 +194,11 @@ def project_review(entry: dict[str, Any], *, present: bool = True) -> dict[str, 
             quality = QualityEval(quality_band="uncertain", basis="not_assessed").model_dump()
         elif "grade" not in quality:
             quality = {**quality, "grade": ""}
-    if present and quality and quality.get("red_flags"):  # distinct + true concerns for stored reviews too
-        found = bool((entry.get("code_link") or {}).get("found"))
-        quality = {**quality, "red_flags": dedupe_concerns(quality["red_flags"], code_found=found)}
+    if present and quality:
+        quality = effective_quality(quality)
+        if quality.get("red_flags"):
+            found = bool((entry.get("code_link") or {}).get("found"))
+            quality = {**quality, "red_flags": dedupe_concerns(quality["red_flags"], code_found=found)}
     if present and (reason := source_text.unreadable_review(entry)):  # a bot-wall/error page was "reviewed": no verdict fields
         source = source_text.withheld_digest(source, reason)
         quality = QualityEval(quality_band="uncertain", basis="not_assessed").model_dump()
@@ -270,6 +273,7 @@ def propose_verdict(
     read_decision = str((digest or {}).get("read_decision") or "").strip().lower()
     if read_decision not in {"read", "skim", "skip"}:
         read_decision = ""
+    quality = effective_quality(quality) if quality is not None else None
     grade = _grade(digest, quality)
     goal_evidence = _goal_evidence(goal_summaries)
 

@@ -33,6 +33,7 @@ pending rows. The journal does not retry or affect model calls or verdicts.
 | `usd_estimate`, `finish_reason` | Jev Today budget estimate (not a bill), zero for known local calls/rules, otherwise `null`; allowlisted terminal reason when observed |
 | `phase`, `attempt_id` | Optional original review call label (e.g. `generator_parse_retry`) and per-review correlation ID |
 | `decision` | Stage-specific allowlisted features and status; failures use controlled reasons or exception class, not messages |
+| `output_anomaly` | Review calls above the invoked client's configured output budget or at least 7× the stage median: trigger flags, budget, median, reported reasoning tokens, visible reply character/newline counts and a Unicode general-category histogram (letter, number, punctuation, etc.). No reply text is retained. The median uses the previous 5–50 token-reporting calls in the process for that stage; reply statistics are null when not exposed by the completion hook. |
 
 Unknown or inapplicable telemetry is `null`, not zero. Each observed review
 invocation gets its own model row, while an additional rule row may describe

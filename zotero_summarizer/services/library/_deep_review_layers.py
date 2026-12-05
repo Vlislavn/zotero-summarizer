@@ -119,11 +119,16 @@ def extra_layers(
             'confidence': paper_type_dump.get('confidence'),
         })
         runs = 1 if ctx.config.review_depth == "fast" else int(qr.lean_self_consistency_runs if ctx.lean_tier else qr.self_consistency_runs)
-        max_chars = ctx.max_chars or int(qr.lean_max_text_chars if ctx.lean_tier else qr.max_text_chars)
         try:
             from zotero_summarizer.services.library import quality_eval
+            from zotero_summarizer.services.library._paper_body import text_cap
+            from zotero_summarizer.models.providers import resolve_stage
             from zotero_summarizer.services.llm import jev_engine
             ps = ctx.prestige or {}
+            max_chars = ctx.max_chars or qr.max_text_chars
+            if ctx.max_chars is None and ctx.lean_tier:
+                provider = resolve_stage(ctx.config.llm_routing, "deep_review").provider
+                max_chars = text_cap(qr, provider, lean_tier=True).chars
             quality = quality_eval.evaluate_quality(
                 title=ctx.title, full_text=body, sections=sections, digest=ctx.digest_dump,
                 llm=_traced(llm_light, "quality"), max_chars=max_chars,
@@ -198,6 +203,9 @@ def digest_with_layers(compute_digest: Callable[[], Any], ctx: ExtraLayersCtx) -
     overstatement check, so with a concurrent provider they start alongside it and the
     review takes the longer of the two chains; a serial provider runs the digest first.
     ``compute_digest`` returns the ``PaperDigest``; a failure aborts the unstarted work."""
+    from zotero_summarizer.services.library._source_admission import admit_source
+
+    admit_source(ctx.text, title=ctx.title)
     ready: Future = Future()
     ctx.digest_dump = ready.result
 

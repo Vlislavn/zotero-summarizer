@@ -78,7 +78,7 @@ Precedence: **code default < `goals.yaml` < `data/calibration.json` < `ZS_*` env
 | `ZS_QUALITY_REVIEW_MAX_TEXT_CHARS` | `quality_review.max_text_chars` | int | 60000 |
 | `ZS_QUALITY_REVIEW_SELF_CONSISTENCY_RUNS` | `quality_review.self_consistency_runs` | int | 3 |
 | `ZS_QUALITY_REVIEW_LEAN_SELF_CONSISTENCY_RUNS` | `quality_review.lean_self_consistency_runs` | int | 1 |
-| `ZS_QUALITY_REVIEW_LEAN_MAX_TEXT_CHARS` | `quality_review.lean_max_text_chars` | int | 12000 |
+| `ZS_QUALITY_REVIEW_LEAN_MAX_TEXT_CHARS` | `quality_review.lean_max_text_chars` | int | 28000 |
 | `ZS_QUALITY_REVIEW_BATCH_GOAL_SUMMARIES` | `quality_review.batch_goal_summaries` | bool | true |
 | `ZS_QUALITY_REVIEW_UNPAYWALL_EMAIL` | `quality_review.unpaywall_email` | str | (empty) |
 | `ZS_QUALITY_REVIEW_SHADOW_CLAIM_CHECK` | `quality_review.shadow_claim_check` | bool | false |

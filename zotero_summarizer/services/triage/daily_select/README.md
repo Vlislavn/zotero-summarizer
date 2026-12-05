@@ -14,9 +14,13 @@ takes `ranked_unhandled_candidates` (the same trash/handled/dedup pool, ranked b
 the control blend, no old-row fallback) and keeps only candidates whose review
 (current **or** outdated-but-valid, via `deep_review.usable_reviews`; an outdated
 review is badged, not dropped; only outdated reasons that keep the PDF bytes count — `pdf_changed`/`source_unresolved` stay out, via `review_eligibility.same_pdf_entry`) passes `_recommendation.recommendation`: usable digest, not `needs_pdf`,
-quality assessed (`full_text`/`non_paper`), and a reading priority other than
+quality assessed (`full_text` with the shared effective grade, or `non_paper`), and a reading priority other than
 `dont_read`. `quality_gate.mode=mark` (default) adds `recommendation.quality_flag`
-(`grade`, `band`) without changing priority or eligibility. In `hide` mode the
+(`grade`, `band`) without changing priority or eligibility. When a D is displayed,
+its chip links to this reason in the card’s selection details. Usable review
+observations forward the stored window (`body`, `cap`, `whole_body`) and a
+nonstandard digest basis for display only, including retained member refreshes.
+In `hide` mode the
 same rule excludes D or (C and `flag`) by default, not A/B with `flag`. The
 standing-goal board is **not** a check (badge only: AUC 0.50 against owner verdicts,
 `data/perf-20261107/speed/goal-gate.md`). The first failing
@@ -99,6 +103,8 @@ and stay while unhandled; cards fill free slots, or displace only the lowest-ran
 eligible card when it is not `must_read`, else the slot is dropped; the slate never
 exceeds `K`. Eligible `pool_size` is unchanged. Selection and results are logged by
 `services/triage/today_exposure`.
+
+Analyzed Today treats a full-text quality result without a letter as `quality_not_assessed`, not as a low grade or hide flag. Explicit non-paper relevance reviews remain eligible without a scientific letter.
 
 The legacy allocator (default `policy="legacy"`) still serves the render tick; the
 browser separately retains its bounded shortlist until explicit renewal.

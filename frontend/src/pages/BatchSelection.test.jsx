@@ -51,6 +51,7 @@ it.each([
       members: url.searchParams.getAll('item_id').map(id => members.find(member => member.item_id === Number(id))),
     };
     else if (url.pathname === '/api/daily/triage-status') data = { running: false };
+    else if (url.pathname === '/api/llm/routing-change') data = { notice: null };
     else if (url.pathname === '/api/zotero/collections') data = { items: [{ key: 'C1', name: 'Reading' }] };
     else if (url.pathname === '/api/zotero/tags') data = { items: [] };
     else if (url.pathname === '/api/zotero/status') data = { available: true, stats: {} };

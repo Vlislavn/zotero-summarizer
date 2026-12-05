@@ -6,6 +6,7 @@ import { retryPreparation } from '../../api/dailyApi.js';
 import { taskUrl } from '../../utils/settingsNavigation.js';
 import { livePreparationText, preparationText } from '../../utils/todayVisit.js';
 import { ErrorBanner, StatusBanner } from '../library/shared.jsx';
+import RoutingChangeNotice from '../settings/RoutingChangeNotice.jsx';
 import Button from '../ui/Button.jsx';
 
 const TRIAGE_STATUS = ['triage-status'];
@@ -105,6 +106,7 @@ export function ErrorBanners({ view, triage }) {
 
 export function StatusBanners({ view, preparation, llm, renewal }) {
   return <>
+    <RoutingChangeNotice />
     <RenewalNote result={view.renewing ? null : renewal} preparation={preparation} llm={llm} />
     {view.persistenceFailed && <StatusBanner tone="warn" message="Browser storage is unavailable. This shortlist stays open here but may not survive reload. The shortlist itself never resends actions." />}
     {view.visit?.invalid && <StatusBanner tone="warn" message="The saved shortlist could not be read. New shortlist explicitly replaces it; no saved action is replayed." />}

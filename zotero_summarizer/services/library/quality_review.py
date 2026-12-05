@@ -162,7 +162,10 @@ _DEFAULT_DIGEST_PROMPT = (
     "original may change a current decision; compression loses important nuance; evidence "
     "is strong; avoidable writing friction is not high; and the contribution is not redundant. Otherwise skim/skip.\n"
     '- "read_decision": exactly one of "read", "skim", "skip".\n'
-    '- "read_why": a concrete reason; for skip, say the original adds little value now.\n'
+    '- "read_why": Give one sentence tying the decision to a concrete, positive fact the paper reports '
+    "and to the reader's goals. For skip, explain why that reported fact means the original adds little value "
+    "now for those goals; do not state the recommendation on its own. Put omissions and defects in "
+    "key_weakness, limitations, or writing_reasons, not here.\n"
     '- "read_parts": 1-4 exact section/figure/table/appendix/code locators for skim/read; [] for skip.\n'
     '- "skip_parts": low-value parts safe to ignore ([] if none).\n'
     '- "estimated_read_minutes": total minutes for the recommended action (null if unknown).\n'
@@ -264,11 +267,16 @@ def _verification_tools(source_text: str, verifier: Any, llm: Any, goals: str, r
     return verify, call
 
 
-def _verified_or_repaired(digest: PaperDigest, lineage: list[dict], prompt: str, verify: Any, call: Any) -> tuple[PaperDigest, Any]:
+def _verified_or_repaired(digest: PaperDigest, lineage: list[dict], prompt: str, verify: Any, call: Any,
+                          source_text: str, *, repeated_escalation: Any = None) -> tuple[PaperDigest, Any]:
     """Verify ``digest``; on a source rejection repair only the rejected fields (#130).
     ``lineage`` is extended with the correction attempt when a repair ran."""
-    from zotero_summarizer.services.library._field_repair import repair_digest
+    from zotero_summarizer.services.library._field_repair import omit_unsubstantiated_ties, repair_digest
 
+    prepared = omit_unsubstantiated_ties(digest, source_text, lineage[-1])
+    if prepared is not digest:
+        digest = prepared
+        lineage[-1].update(_verification_attempt(digest, False))
     try:
         return digest, verify(digest, lineage[-1])
     except DigestSourceRejected as exc:
@@ -276,7 +284,8 @@ def _verified_or_repaired(digest: PaperDigest, lineage: list[dict], prompt: str,
         lineage.append(_verification_attempt(digest, True))
         before, repair_log = digest, {}
         digest, checks, not_established = repair_digest(
-            digest, exc, prompt=prompt, call=call, verify=lambda d, claims: verify(d, lineage[-1], claims), log=repair_log)
+            digest, exc, prompt=prompt, call=call, verify=lambda d, claims: verify(d, lineage[-1], claims),
+            log=repair_log, source_text=source_text, repeated_escalation=repeated_escalation)
         lineage[-1].setdefault('verifier_repairs', 0)  # no verify call may have succeeded on this row
         adjusted = {f: [getattr(before, f), getattr(digest, f)] for f in ('read_decision', 'writing_friction')
                     if getattr(before, f) != getattr(digest, f)}
@@ -316,7 +325,7 @@ def assess_digest(
         from zotero_summarizer.services.library._feed_assessment import prepare_context
         feed_context = prepare_context(feed_context, feed_out)
     record('config', identity(config.model_dump_json()), kind='identity')
-    admit_source(full_text if verification_text is None else verification_text)
+    admit_source(full_text if verification_text is None else verification_text, title=title)
     template = config.prompts.paper_digest or _DEFAULT_DIGEST_PROMPT
     cap = int(max_chars if max_chars is not None else config.quality_review.max_text_chars)
     # Budget-aware selection instead of a blind prefix slice. ``full_text`` here is
@@ -376,8 +385,12 @@ def assess_digest(
     verifier = verifier_llm or llm
     lineage = [_verification_attempt(digest, False)]
     lineage[0]['generation_parse_retry'] = parse_retry
+    from zotero_summarizer.services.library import _review_failures
+
     verify, call = _verification_tools(source_text, verifier, llm, goals, response_format, template)
-    digest, checks = _verified_or_repaired(digest, lineage, prompt, verify, call)
+    digest, checks = _verified_or_repaired(
+        digest, lineage, prompt, verify, call, source_text,
+        repeated_escalation=_review_failures.escalation_memory(config, llm, source_text, response_format))
     lineage[-1]['outcome'] = 'accepted'
     if retried := output_retry_stages():  # a call hit finish_reason=length and was re-run once with a larger budget
         lineage[-1]['output_budget_retries'] = retried

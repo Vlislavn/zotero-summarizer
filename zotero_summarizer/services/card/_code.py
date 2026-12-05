@@ -39,7 +39,7 @@ _OWN_CTX = re.compile(
     r"|\b(available|released|hosted|found)\s+(at|on|here)\b"
     r"|\b(code|data|github|project page|repository|resources|demo)\s*[:\uff1a]|\bopen-?sourced?\b", re.I)
 _CITE_CTX = re.compile(
-    r"\bet al\.?|\[\d+(?:[,\u2013-]\s*\d+)*\]|\(\w+,? \d{4}\)"
+    r"\bet al\.?|\[\d+(?:[,\u2013-]\s*\d+)*\]|\(\w+,? \d{4}\)|\b(?:third-party|prior work)\b"
     r"|\b(retrieved|accessed|in proceedings|arXiv preprint|preprint arXiv|url|ieee|acm)\b", re.I)
 _GENERIC_NAME = {
     "agent", "agents", "code", "paper", "research", "benchmark", "bench", "project",
@@ -74,18 +74,17 @@ def _own_code(text: str, annotations: str, title: str, url: str) -> dict[str, An
     refs_at = heads[-1].start() if heads and heads[-1].start() > 0.3 * len(text) else len(text) + 1
     body = [m.start() for m in re.finditer(re.escape(slug), text, re.I) if m.start() < refs_at]
     in_annot = bool(re.search(re.escape(slug), annotations or "", re.I))
-    # Strong prose signals (need an in-body occurrence with context).
-    for p in body:
-        pre = text[max(0, p - 260): p]
-        if _OWN_CTX.search(pre + " " + text[p: p + 60]) and not _CITE_CTX.search(text[max(0, p - 90): p + 60]):
+    uncited = [p for p in body if not _CITE_CTX.search(text[max(0, p - 90): p + 60])]
+    for p in uncited:
+        if _OWN_CTX.search(text[max(0, p - 260): p + 60]):
             return {"own": True, "reason": "own-code wording near the link"}
-    for p in body:
-        if p < 12000 and not _CITE_CTX.search(text[max(0, p - 90): p + 60]):
+    for p in uncited:
+        if p < 12000:
             return {"own": True, "reason": "link in the abstract/intro block (first 12k chars), not a citation"}
     # Distinctive-name signals: a repo named after the paper's method is theirs even
     # when the link is only a front-matter annotation. Safe because the name must be
     # the paper's own CamelCase/colon-head method name or its multi-word title slug.
-    if body or in_annot:
+    if uncited or (not body and in_annot):
         repo = slug.split("/")[1]
         name = re.sub(r"[^a-z0-9]", "", repo)
         for n in _name_tokens(title):

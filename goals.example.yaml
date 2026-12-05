@@ -67,6 +67,8 @@ llm:
 #       type: openai            # any OpenAI-compatible endpoint (Ollama/vLLM/MLX/…)
 #       base_url: ${OPENAI_API_BASE}
 #       api_key_env: OPENAI_API_KEY
+#       # For a non-lean route with a known window (also works with a loopback shim):
+#       # deep_review_context_window_tokens: 200000  # replace with the provider's input window
 #   default: {provider: local, model: gpt-oss:20b}
 #   deep_review: {}             # inherits default unless you set provider/model
 #   deep_review_fallback: {provider: local, model: qwen3:8b}  # manual switch only

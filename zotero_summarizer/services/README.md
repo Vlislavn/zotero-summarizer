@@ -10,7 +10,9 @@ OnPrem, rechecks every sent HTTP URL, and reuses the existing owned no-proxy/
 no-redirect transport with retries/cache disabled. This ordinary privacy option is
 separate from Setup verification/load admission and rejects their combination;
 existing callers are unchanged. Declared no-auth requires the factory's explicit
-request timeout, not a new fallback literal. Sync OpenAI response-wrapper control
+request timeout, not a new fallback literal. `no_transport_retries=True` disables
+OpenAI SDK retries at construction and carries the policy to the larger-output sibling.
+Sync OpenAI response-wrapper control
 is reconstructed from the OnPrem owner after header scrubbing, never inherited
 from ambient headers. Caller close owns the transport. It neither loads
 weights directly nor certifies an inference runtime/hardware envelope.
@@ -173,7 +175,7 @@ hand-authored `today` section; re-applies `ZS_*` env before the hot-swap; invali
 clients; does not validate provider availability; an edit to `research_goals` schedules a
 background Today-slate rescore so persisted per-item `goal_sims` — the slate's
 rank-blend input — don't go stale against the new goals),
-`config_io` (goals.yaml `read_config`/`write_user_config`/`write_config_atomic`/`derive_num_ctx`, import-light so low-level services can use it; `read_config` layers `config_overrides`),
+`config_io` (goals.yaml `read_config`/`write_user_config`/`write_config_atomic`/`derive_num_ctx`, import-light so low-level services can use it; `read_config` layers `config_overrides` and skips local `num_ctx` derivation when the provider declares an explicit whole-body review window),
 `config_overrides` (auto-derived `ZS_*` env override registry for system-owned
 knobs — `apply_env_overrides` re-validates, `render_overrides_doc`
 generates `docs/overrides.md`; precedence: code default < `goals.yaml` < `ZS_*` env;

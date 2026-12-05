@@ -100,7 +100,8 @@ def _derive_local_num_ctx(config: GoalsConfig) -> GoalsConfig:
     changed = False
     new_providers = []
     for p in routing.providers:
-        if p.is_local and p.num_ctx is None:
+        explicit_whole_body = not p.lean_deep_review and p.deep_review_context_window_tokens is not None
+        if p.is_local and p.num_ctx is None and not explicit_whole_body:
             p = p.model_copy(update={"num_ctx": derive_num_ctx(max_text_chars=qr.max_text_chars, max_tokens=p.max_tokens)})
             changed = True
         new_providers.append(p)

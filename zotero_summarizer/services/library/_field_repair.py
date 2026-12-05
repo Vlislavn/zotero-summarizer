@@ -16,8 +16,9 @@ from zotero_summarizer.models.digest_generation import PaperDigestGeneration
 from zotero_summarizer.models.research_feed import FeedDigestResponse
 from zotero_summarizer.services.faithbench._build_claims import CLAIM_FIELDS
 from zotero_summarizer.services.library._digest_verification import (
-    DigestSourceRejected, _Check, _Checks, _claim_parts, _claims,
+    DigestSourceRejected, _Check, _Checks, _claim_parts, _claims, _numeric_rejections,
 )
+from zotero_summarizer.services.library._metric_ties import lacks_tie_evidence
 from zotero_summarizer.services.library._prompt_security import untrusted_input
 
 LOGGER = logging.getLogger(__name__)
@@ -77,8 +78,10 @@ def _parts(value: Any) -> list[Any]:
 
 
 def _supported(claims: list[str], checks: _Checks | None) -> dict[str, _Check]:
-    """Supported verdicts by claim text (a check index only means something inside one run)."""
-    return {claims[c.index]: c for c in (checks.checks if checks else ()) if c.supported}
+    """Reuse a path/text verdict only if no occurrence was rejected in this run."""
+    verdicts = checks.checks if checks else ()
+    rejected = {claims[c.index] for c in verdicts if not c.supported}
+    return {claims[c.index]: c for c in verdicts if c.supported and claims[c.index] not in rejected}
 
 
 def _only_writing_rejected(exc: DigestSourceRejected) -> bool:
@@ -107,12 +110,11 @@ def _rebuilt(digest: PaperDigest, update: dict[str, Any], exc: DigestSourceRejec
         raise exc from None
 
 
-def _numeric_list_update(digest: PaperDigest, exc: DigestSourceRejected) -> dict[str, list[str]]:
+def _list_omission(lists: dict[str, list[str]], rejected: list[str]) -> dict[str, list[str]]:
     """Match rejected fragments to exact original slots before changing any index."""
-    remaining = set(exc.rejected_claims)
+    remaining = set(rejected)
     update = {}
-    for name in _NUMERIC_LIST_FIELDS:
-        parts = getattr(digest, name)
+    for name, parts in lists.items():
         kept = []
         for index, part in enumerate(parts):
             hits = remaining.intersection(_claim_parts(f'{name}[{index}]', part))
@@ -125,22 +127,46 @@ def _numeric_list_update(digest: PaperDigest, exc: DigestSourceRejected) -> dict
     return {} if remaining else update
 
 
+def _record_list_omission(log: dict[str, Any], count: int, reason: str) -> None:
+    from zotero_summarizer.services.library._review_attempt import journal_rule
+
+    note = f'dropped {count} list items: {reason.replace("_", " ")}'
+    log['repair_note'] = '; '.join(filter(None, (log.get('repair_note'), note)))
+    LOGGER.info(note)
+    journal_rule('verifier', lambda: {'status': 'omitted', 'reason': reason, 'note': note})
+
+
+def omit_unsubstantiated_ties(digest: PaperDigest, source_text: str, log: dict[str, Any]) -> PaperDigest:
+    """Omit suspect metric slots, leaving source-absent literals to ordinary preflight."""
+    params = digest.parameters
+    if params is None or not source_text:
+        return digest
+    suspect = []
+    for index, entry in enumerate(params.metrics):
+        if lacks_tie_evidence(entry, source_text):
+            parts = _claim_parts(f'parameters.metrics[{index}]', entry)
+            if not _numeric_rejections(parts, source_text)[0]:
+                suspect.extend(parts)
+    update = _list_omission({'parameters.metrics': params.metrics}, suspect)
+    if not update:
+        return digest
+    kept = update['parameters.metrics']
+    _record_list_omission(log, len(params.metrics) - len(kept), 'unsupported_metric_tie')
+    return digest.model_copy(update={'parameters': params.model_copy(update={'metrics': kept})})
+
+
 def _verify_numeric_omission(digest: PaperDigest, exc: DigestSourceRejected,
                              verify: Callable[[PaperDigest, list[str]], _Checks], log: dict[str, Any],
                              ) -> tuple[PaperDigest, _Checks, list[str]] | None:
     if exc.failure_kind != 'numeric_preflight' or log['repair_rejected'].keys() - _NUMERIC_LIST_FIELDS:
         return None
-    if not (update := _numeric_list_update(digest, exc)):
+    lists = {name: getattr(digest, name) for name in _NUMERIC_LIST_FIELDS}
+    if not (update := _list_omission(lists, exc.rejected_claims)):
         return None
-    from zotero_summarizer.services.library._review_attempt import journal_rule
-
-    dropped = sum(len(getattr(digest, name)) - len(kept) for name, kept in update.items())
+    dropped = sum(len(lists[name]) - len(kept) for name, kept in update.items())
     digest = _rebuilt(digest, update, exc, publication_schema=True)
-    note = f'dropped {dropped} list items: numeric preflight'
-    log['repair_note'] = note
+    _record_list_omission(log, dropped, exc.failure_kind)
     log['repair_rejected'].update(dict.fromkeys(update, exc.failure_kind))
-    LOGGER.info(note)
-    journal_rule('verifier', lambda: {'status': 'omitted', 'reason': exc.failure_kind, 'note': note})
     # Preflight proves no semantic claims, and omission can shift paths. Recheck all survivors.
     checks = verify(digest, _claims(digest))
     emptied = sorted(name for name, kept in update.items() if not any(part.strip() for part in kept))
@@ -184,6 +210,8 @@ def _recheck(digest: PaperDigest, known: dict[str, _Check], verify: Callable[[Pa
 def repair_digest(
     digest: PaperDigest, exc: DigestSourceRejected, *, prompt: str, call: Callable[..., Any],
     verify: Callable[[PaperDigest, list[str]], _Checks], log: dict[str, Any] | None = None,
+    source_text: str = '',
+    repeated_escalation: Callable[[str, type, PaperDigest], bool] | None = None,
 ) -> tuple[PaperDigest, _Checks, list[str]]:
     """Return ``(final digest, checks over its claims, not_established field names)``.
 
@@ -204,23 +232,34 @@ def repair_digest(
     current, failed, call_error = exc, set(), None
     for last in (False, True):
         rejected.update({name: current.failure_kind for name in fields})
+        repair_prompt, model = _repair_prompt(prompt, digest, current, fields), _repair_model(fields)
+        if last and repeated_escalation is not None and repeated_escalation(repair_prompt, model, digest):
+            raise current  # the same escalation already ended in a terminal source rejection
         log['repair_escalated'], call_error = last, None
         try:
-            values = call(_repair_prompt(prompt, digest, current, fields), _repair_model(fields), reasoning=last)
+            values = call(repair_prompt, model, reasoning=last)
         except ValueError as error:  # unparsable/invalid repair: no values; the fields are re-verified unchanged
             values, call_error = {}, error
         update = {k: v for k, v in _as_dict(values).items() if k in fields}
+        writing_only = _only_writing_rejected(current)
+        retain_if_blank = REQUIRED_FIELDS
+        if digest.read_decision == 'skim':
+            retain_if_blank |= {'read_parts'}
+        if not writing_only and digest.writing_friction in {'moderate', 'high'}:
+            retain_if_blank |= {'writing_reasons'}
         if current.failure_kind == 'numeric_preflight':
-            for name in _NUMERIC_LIST_FIELDS & update.keys():
-                if not any(str(part).strip() for part in (update[name] or [])):
-                    del update[name]  # re-check the rejected value instead of trusting an empty correction
+            retain_if_blank |= _NUMERIC_LIST_FIELDS
+        for name in retain_if_blank & update.keys():
+            if not any(str(part or '').strip() for part in _parts(update[name])):
+                del update[name]  # retain the draft value, not a verdict; rejected claims are re-checked
         if not update and not last:
             continue  # nothing to re-verify: escalate straight away
-        empty_writing = (_only_writing_rejected(current) and 'writing_reasons' in update
+        empty_writing = (writing_only and 'writing_reasons' in update
                          and not any(str(part).strip() for part in (update['writing_reasons'] or [])))
         if empty_writing and digest.writing_friction in {'moderate', 'high'} and not last:
             continue  # try the remaining correction before clearing a reason-dependent rating
         candidate = _rebuilt(digest, update, current, publication_schema=last and empty_writing)
+        candidate = omit_unsubstantiated_ties(candidate, source_text, log)
         if any(not any(str(part).strip() for part in _parts(getattr(candidate, name))) for name in REQUIRED_FIELDS & set(fields)):
             if last:
                 raise (call_error or exc)  # a required field may be repaired, never blanked

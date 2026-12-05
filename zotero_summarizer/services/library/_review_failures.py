@@ -6,16 +6,20 @@ import sqlite3
 import time
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager
-from functools import lru_cache
+from contextvars import ContextVar
+from dataclasses import dataclass
+from functools import lru_cache, partial
 from pathlib import Path
 
 from zotero_summarizer.api.errors import APIError
+from zotero_summarizer.model_journal import sha256
 from zotero_summarizer.models import PaperDigest
+from zotero_summarizer.models.providers import ProviderType, resolve_stage
 from zotero_summarizer.services._common import LOGGER, settings, state
-from zotero_summarizer.services.library import _review_identity
+from zotero_summarizer.services.library import _digest_audit, _review_identity
 from zotero_summarizer.services.library._digest_verification import DigestSourceRejected
 from zotero_summarizer.services.library._field_repair import field_of
-from zotero_summarizer.services.library._review_attempt import file_identity
+from zotero_summarizer.services.library._review_attempt import file_identity, journal_rule
 from zotero_summarizer.storage import review_failures
 
 _REASONS = {
@@ -38,24 +42,72 @@ def _input_hash(generation: str, source: str, kind: str) -> str:
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()
 
 
+@dataclass
+class _FailureScope:
+    item_key: str
+    input_identity: str
+    escalation_sha256: str | None = None
+
+
+_FAILURE_SCOPE: ContextVar[_FailureScope | None] = ContextVar('review_failure_scope', default=None)
+
+
+def escalation_memory(config, client, verification_source, response_format):
+    """Return a repeat check only for tracked deterministic local review calls."""
+    scope = _FAILURE_SCOPE.get()
+    if scope is None:
+        return None
+    resolved = resolve_stage(config.llm_routing, 'deep_review')
+    provider = resolved.provider
+    temperature = (provider.extra_body or {}).get('temperature', provider.temperature)
+    if (provider.type != ProviderType.openai or type(temperature) not in (float, int) or temperature != 0
+            or getattr(client, 'journal_route', None) != (provider.name, resolved.model, True)):
+        return None
+    return partial(_repeated_escalation, scope, sha256(verification_source), response_format)
+
+
+def _repeated_escalation(scope, source_sha, response_format, prompt, schema, digest) -> bool:
+    fingerprint = _digest_audit.canonical_hash({
+        'prompt_sha256': sha256(prompt), 'schema': schema.model_json_schema(), 'source_sha256': source_sha,
+        'digest': digest.model_dump(mode='json'), 'response_format': response_format,
+    })
+    scope.escalation_sha256 = fingerprint
+    try:
+        previous = review_failures.escalation_sha256(settings().triage_db_path, item_key=scope.item_key,
+                                                     input_identity=scope.input_identity)
+    except (OSError, sqlite3.Error, ValueError) as error:
+        LOGGER.warning('Could not read review escalation memory for %s: %s', scope.item_key, type(error).__name__)
+        return False
+    if previous != fingerprint:
+        return False
+    journal_rule('correction', lambda: {'status': 'skipped', 'reason': 'remembered_escalation_failure'})
+    return True
+
+
 @contextmanager
 def remember_rejection(item_key: str, identity: dict[str, str], *, enabled: bool) -> Iterator[None]:
+    scope = None
+    if enabled and identity["source_sha256"] not in ("", "missing"):
+        scope = _FailureScope(item_key, _input_hash(identity["generation_sha256"], identity["source_sha256"], identity["source_kind"]))
+    token = _FAILURE_SCOPE.set(scope)
     try:
         yield
     except DigestSourceRejected as exc:
-        if enabled and exc.failure_kind in _REASONS and identity["source_sha256"] not in ("", "missing"):
+        if scope is not None and exc.failure_kind in _REASONS:
             fields = {field_of(claim) for claim in exc.rejected_claims}
             try:
-                fingerprint = _input_hash(identity["generation_sha256"], identity["source_sha256"], identity["source_kind"])
                 review_failures.record(settings().triage_db_path, review_failures.Failure(
-                    item_key=item_key, input_identity=fingerprint, kind=exc.failure_kind,
+                    item_key=item_key, input_identity=scope.input_identity, kind=exc.failure_kind,
                     fields=sorted(fields & PaperDigest.model_fields.keys()), source_path=identity["source_path"],
                     source_kind=identity["source_kind"], failed_at=time.time(),
                     rejected_claims=exc.rejected_claims, missing_literals=exc.missing_literals,
+                    escalation_sha256=scope.escalation_sha256,
                 ))
             except (OSError, sqlite3.Error) as store_error:
                 LOGGER.warning("Could not remember review failure for %s: %s", item_key, store_error)
         raise
+    finally:
+        _FAILURE_SCOPE.reset(token)
 
 
 def clear(item_key: str) -> None:

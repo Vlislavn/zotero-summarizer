@@ -62,6 +62,8 @@ source tasks open with `?task=`; the old Settings hashes resolve through `LEGACY
 
 ## Invariants
 
+- The review and Today cards report a partial rigor text selection without guessing paper coverage. Library's `No grade` facet includes ungraded reviews and unreviewed papers. Browse cards read review facts separately from retained membership and refresh them when a review leaves the activity list. Repo candidates with unknown ownership or a dead link are not shown as established release evidence.
+
 **State**
 - React Query is the only client cache; component state is transient UI. No second store.
   Browser storage goes through `utils/safeStorage.js` so blocked storage degrades, not breaks.
@@ -110,20 +112,17 @@ source tasks open with `?task=`; the old Settings hashes resolve through `LEGACY
   title for the paper page and analyzed Today cards. Order: **AI TL;DR** → **evidence** → one quiet
   who-is-behind line. The TL;DR is ≤4 labelled one-line
   bullets (`New` / `Take` / `Caveat`; `card.ai.bullets`, never prose — a card without `bullets` is treated as
-  not generated) in a label column + text; the `Caveat` label is ochre. The server's `Code` bullet is not shown (#308: it
-  repeated the code mark). On the paper page, where a review exists, a last `Not found` line (`cardModel.notFoundLine`)
-  names what is absent in the card facts AND answered "no" in the review checklist (`quality.rubric`); Today cards have no such line. Facts are 10 small icons + the code mark from the shared
-  inline-SVG set `components/ui/Icon.jsx` (lucide-style, stroke 1.5): *Published* (prompts, protocol, judge-vs-human,
-  contracts, data) | *Method* (baselines, ablation, uncertainty, external validation, reproducibility) | the GitHub mark
-  with a ✓/✗ dot. On the paper page the row shows only found facts; the card’s “more” has the full legend.
-  On Today all 11 icons and the legend are always visible: green = literal match, amber ring with an `AI`
-  badge = AI-found, faint = not found, dashed = unknown (full text not read or the fact was not checked).
-  A square marks a review-only positive, not a literal match. The checked line counts AI-found and literal
-  matches separately. If a check stopped after reading PDF text, the card says "Checked by rules only"
-  with the reason; "Full text unavailable" means no text was read. `useTodayEvidence` keeps per-key results
-  separate from triage counters and rereads any still-queued/running keys once after the run goes idle.
-  Tap a 44 px icon button or activate it with the keyboard to read its label, the criterion
-  question (`asked`) and quote for an AI result, or the repository link when supplied. With no TL;DR the row reads
+  not generated) in a label column + text; the `Caveat` label is ochre. Code and gaps are not repeated
+  in the TL;DR. Published / Method / Code have fixed positions: Prompts, Data, one study detail,
+  Repo, and Platform. One keyboard- and touch-accessible `View evidence` disclosure shows the other
+  fields, source quote/location when recorded, and any disagreement between a literal match and the
+  review. A dash means not established; the disclosure distinguishes unchecked, unavailable and
+  checked with no supported match. `useTodayEvidence` still refreshes in-flight batch results.
+  The stored digest/rubric window supplies the partial-read marker; it estimates text input, not
+  evidence coverage. Rigor shows both the letter and assessed checklist basis, or explains why it
+  shows no letter. On Today a displayed mark-mode D links to the existing selection details.
+  On the paper page
+  and analyzed Today cards, with no TL;DR the row reads
   «AI TL;DR» + «Generate AI TL;DR»; the first use shows
   ONE consent line («The paper text will be sent to an external model (<provider>) to make the AI TL;DR. Allow?»,
   posts the GET's `boundary.token`), later taps generate at once (`POST /api/card/{key}/generate`). The fetch is
@@ -131,9 +130,13 @@ source tasks open with `?task=`; the old Settings hashes resolve through `LEGACY
   (`call_cap`, `daily_token_cap`, `circuit_open`, …).
 - Today header line «N papers waiting for Zotero sync» (`components/today/ZoteroSyncLine.jsx`): reads `stats.unsynced_items` of `GET /api/zotero/status`; shown only when N>0, silent on error or a missing key, re-read after an Add finishes. Not the app's own pending Zotero exports.
 - Today retains up to 15 active status/bulk members plus an ordered browse snapshot. `TodayCardList`
-  reuses `PaperCard` throughout. Analyzed papers come first; pending cards have the same verdict row,
-  a «Not analyzed yet» pill, cached TL;DR or Generate, and the same evidence panel as analyzed cards.
-  Pending cards make no per-card fetch on mount and are never bulk Add targets.
+  reuses `PaperCard` throughout. Analyzed papers come first. Pending cards show relevance, the first two
+  available sentences from `paper.abstract` labelled «from abstract», and their current review state.
+  Waiting positions count actual waiting jobs, and the time per paper appears only with a preparation
+  average. A running card shows the worker start in local time. No observed job means «No review yet».
+  The existing status poll refreshes these observations; live activity is not saved with the visit.
+  Pending cards keep cached TL;DR bullets when available but no Generate AI TL;DR action. The evidence
+  panel and verdict row are unchanged; no per-card fetch runs on mount, and bulk Add still needs a review.
   `components/today/useTodayEvidence.js` seeds from the `GET /api/daily` response and reads the cache-only
   `/api/daily/evidence?keys=…` in bounded batches for the frozen pool when the run is active and the tab
   is visible and online. On a retained reload, existing triage status can discover an active run without
@@ -151,8 +154,8 @@ source tasks open with `?task=`; the old Settings hashes resolve through `LEGACY
   RSS sources, Telegram today; it opens by itself while triage runs or fails). `useTriageBacklog`
   polls the current step, elapsed time and scored count (with an unread total only when known);
   `TodayMoreMenu` announces step changes without announcing every timer update.
-  A pending card with an active source rejection keeps **Not analyzed yet** and
-  shows the short reason below the title. Its paper link leaves generation to the
+  A pending card with an active source rejection keeps its error and retry wording.
+  Its paper link leaves generation to the
   existing explicit button, rather than auto-running on open.
   Card order: pills + quiet *Source ↗* → headline (a link to the full review at
   `/paper/<key>`, feed or Zotero key) → AI TL;DR + evidence panel + who → ONE why line → verdict buttons → “more”
@@ -271,6 +274,7 @@ source tasks open with `?task=`; the old Settings hashes resolve through `LEGACY
 - Uncertain or conflicting writes are never replayed or rebased on a fresh revision; the
   user reads back explicitly and compares. Unowned config branches round-trip untouched.
 - Settings shows one task at a time (`pages/Settings.jsx`); there is no global Save.
+- `RoutingChangeNotice` (top of Today's status banners and of the Settings overview) shows the `StatusBanner` warn line from `GET /api/llm/routing-change` when the deep-review provider/model, tier, effective input window or whole-paper mode changed in the last 3 days (a capped route explains that long papers are only partly read); it renders nothing otherwise or when the call fails.
 - `StepModelsTable` (Settings overview + AI models task) is the one "which model does each step" table: saved routing + `/api/llm/step-history` (median time, last success from run logs) + `/api/admin/llm-reachability` (provider check) + the Test result shown in the tested row (`utils/stepModelStatus.js` verdicts). Goal lines are tidied for display only (`cleanGoal`) and edited one per row (add/remove, one Save, same `research_goals` write); the Settings overview shows the resolved Zotero path (`status.paths.zotero_data_dir.value`, "default location" when the env var is unset); Setup shows only the "All steps" model row (`StepModelsTable summary`) with per-step models under "Advanced", hides the app nav (`App.jsx`), reads "Step N of M" on phones and has a real Skip button; Setup warns while no Test has answered.
 - **Review depth** (`settings/ReviewDepthChoice.jsx`, task `?task=depth`, saved through `ConfigTask` as `review_depth`): one Thorough (default) / Fast choice on the Processing card with the measured cost in plain words; Fast turns off digest reasoning and runs the quality rubric once, so reviews made under the other depth show as outdated.
 - **Background processing** (`settings/BackgroundProcessingChoice.jsx`, task `?task=processing`, `ConfigTask`): four number fields — papers reviewed at once / calls per paper (`quality_review.fleet_papers`/`calls_per_paper`) and feed catch-up days / pages per feed (`feeds.backfill_days`/`max_pages_per_feed`). Ranges live in `PROCESSING_KNOBS` (`utils/configForm.js`) and mirror the backend models; out-of-range blocks Save. The backend persists only these fields (`models.config.USER_KNOBS`) when non-default.

@@ -32,6 +32,7 @@ def recommendation(entry: dict[str, Any] | None) -> dict[str, Any]:
     if entry is None:
         return _decision(False, "no_current_review")
     # The review-fleet package also imports feed selection while initializing.
+    from zotero_summarizer.services.library._paper_type_checklists import effective_quality
     from zotero_summarizer.services.library.quality_gate import gate_policy, should_auto_hide
     from zotero_summarizer.services.library.review_eligibility import same_pdf_entry
     from zotero_summarizer.services.library.review_fleet.propose import propose_verdict
@@ -40,8 +41,9 @@ def recommendation(entry: dict[str, Any] | None) -> dict[str, Any]:
         return _decision(False, "source_unavailable")
     if not same_pdf_entry(entry):
         return _decision(False, "no_current_review")
-    quality = entry.get("quality") or {}
-    if quality.get("basis") not in _ASSESSED:
+    quality = effective_quality(entry.get("quality") or {})
+    basis = quality.get("basis")
+    if basis not in _ASSESSED or (basis == "full_text" and not quality.get("grade")):
         return _decision(False, "quality_not_assessed")
     policy = gate_policy()
     flagged, _ = should_auto_hide(relevance_score=None, quality=quality,

@@ -119,7 +119,7 @@ def digest_for_strategy(
     if feed_context is not None:
         from zotero_summarizer.services.library._feed_assessment import prepare_context
         feed_context = prepare_context(feed_context, feed_out)
-    admit_source(full_text)
+    admit_source(full_text, title=title)
     strategy = config.quality_review.chunk_strategy
     if budget.whole_body and len(full_text) > budget.max_chars:
         strategy = "map_reduce"
@@ -168,7 +168,7 @@ def map_reduce_digest(
     if feed_context is not None:
         from zotero_summarizer.services.library._feed_assessment import prepare_context
         feed_context = prepare_context(feed_context, feed_out)
-    admit_source(full_text)
+    admit_source(full_text, title=title)
     recorded_map = observed_client(map_llm, 'map')
     chunks = split_chunks(full_text, chunk_chars)
     if not chunks:

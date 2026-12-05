@@ -4,6 +4,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Current
 
 ## [Unreleased]
 
+- `deep_review_context_window_tokens` enables whole-body review on non-lean OpenAI-compatible routes, including loopback shims; changed route/prompt inputs mark reviews outdated. Quality grades need four assessed checks (all for shorter rubrics).
+- Claim splitting protects list labels, initials and abbreviations; mixed duplicate verdicts force rechecks. Corrections retain and reverify required fields; reference stripping recognizes wrapped citations.
+
+- Deep review keeps a completed quality grade when the advisory overstatement or shadow claim check fails. Transient errors in those checks get one short retry; an unsuccessful check is marked separately from a completed check with no findings.
+
+- Review grades require four assessed checks (or all checks for shorter rubrics). Unsupported positives never count; partial reads also require evidence for negatives. Partial input is labelled without a coverage percentage, and a missing-PDF retry cannot erase a retained review.
+
+- New deep reviews omit an equal-valued metric comparison unless the source reports results for both named systems; thresholds are not results. The rest of the review is still checked, and the omission is recorded in its verification audit.
+
+- When a card refresh cannot read the paper, its saved evidence stays visible; opening and generating the same card share the facts refresh.
+
+- Browser fetch no longer accepts known access-block pages as papers. Review text removes more reference lists without cutting off appendices, rejoins confirmed numeric table rows, and wraps saved web articles at word boundaries where possible.
+
 - Automatic brief rendering no longer retries a failed build every tick; it waits six hours (a bot-challenge page was fetched 17 times in a day).
 - Web articles with an emoji (for example ⚡) no longer fail the whole article download; emoji are dropped from the saved text.
 - Today’s retry cooldown check no longer loads stored rejection details on each poll. The local failure report still shows the full details, and Today’s ranker IDs and ordering are unchanged.
@@ -18,7 +31,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Current
 
 - Today marks grade D and flagged grade C reviews without hiding them for quality. Feed ticks stop writing automatic quality labels by default. `ZS_QUALITY_GATE_MODE=hide` enables the narrower rule; existing labels are left in place.
 
-- Deep review gives long model replies at least 10 minutes before the stall guard retries; the 15-minute guard ceiling and transport timeouts are unchanged.
+- Deep review waits for slow replies without resending the same request and skips a local thinking correction only if the exact same correction already failed. The journal records counts, not text, for unusually long replies.
 
 - Deep review drops only reading targets or writing reasons that contain numbers absent from the source, then verifies every remaining claim. If no reading targets remain, it withholds the reading recommendation.
 

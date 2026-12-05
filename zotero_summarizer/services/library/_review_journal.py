@@ -1,7 +1,11 @@
 """Allowlisted features from review responses; no raw output or exception messages."""
 from __future__ import annotations
 
+from collections import Counter, deque
+from statistics import median
+from threading import Lock
 from typing import Any
+from unicodedata import category
 
 from zotero_summarizer import model_journal
 from zotero_summarizer.models import PaperDigest
@@ -114,6 +118,34 @@ def _decision(stage: str, raw: Any) -> dict:
     return dict(status="ok", **features)
 
 
+_OUTPUT_LOCK = Lock()
+_OUTPUT_SAMPLES: dict[str, deque[int]] = {}
+
+
+def _output_anomaly(stage: str, client: Any, usage: dict, completion: dict) -> dict:
+    tokens = usage.get('completion_tokens')
+    if tokens is None or tokens <= 0:
+        return {}
+    with _OUTPUT_LOCK:
+        samples = _OUTPUT_SAMPLES.setdefault(stage, deque(maxlen=50))
+        typical = median(samples) if len(samples) >= 5 else None
+        samples.append(tokens)
+    cap = getattr(client, 'max_tokens', None)
+    over_cap = type(cap) is int and cap > 0 and tokens > cap
+    over_median = typical is not None and tokens >= 7 * typical
+    if not (over_cap or over_median):
+        return {}
+    text = completion.get('text')
+    return {'output_anomaly': {
+        'max_tokens': cap, 'stage_median_tokens': typical,
+        'over_max_tokens': over_cap, 'at_least_7x_median': over_median,
+        'reasoning_tokens': usage.get('reasoning_tokens'),
+        'visible_characters': len(text) if text is not None else None,
+        'visible_newlines': text.count('\n') if text is not None else None,
+        'char_classes': dict(Counter(category(char)[0] for char in text)) if text is not None else None,
+    }}
+
+
 def record_call(paper: model_journal.Paper | None, phase: str, client: Any, **result: Any) -> None:
     if paper is None:
         return
@@ -134,6 +166,7 @@ def record_call(paper: model_journal.Paper | None, phase: str, client: Any, **re
                                                                    schema.model_json_schema() if schema else None),
                     tokens_in=usage.get("prompt_tokens"), tokens_out=usage.get("completion_tokens"),
                     tokens_cached=usage.get("cached_tokens"), seconds=round(result["seconds"], 3),
-                    usd_estimate=0.0 if local else None, finish_reason=completion.get("finish_reason"), decision=decision)
+                    usd_estimate=0.0 if local else None, finish_reason=completion.get("finish_reason"), decision=decision,
+                    **_output_anomaly(stage, client, usage, completion))
 
     paper.emit(stage, project)

@@ -119,6 +119,7 @@ def _verify_deep_review(args: argparse.Namespace) -> int:
     from zotero_summarizer.services.llm.concurrency import deep_review_sub_concurrency
     from zotero_summarizer.services.library import _map_reduce, _paper_goal_summaries, quality_eval
     from zotero_summarizer.services.library._deep_review_progress import ReviewReporter
+    from zotero_summarizer.services.library._paper_body import text_cap
     from zotero_summarizer.services.llm.factory import build_client_for_provider
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s", datefmt="%H:%M:%S")
@@ -138,7 +139,7 @@ def _verify_deep_review(args: argparse.Namespace) -> int:
 
     lean_tier = bool(getattr(resolved.provider, "lean_deep_review", False))
     qr = config.quality_review
-    tier_max_chars = int(qr.lean_max_text_chars if lean_tier else qr.max_text_chars)
+    tier_max_chars = text_cap(qr, resolved.provider, lean_tier=True).chars if lean_tier else qr.max_text_chars
     tier_runs = int(qr.lean_self_consistency_runs if lean_tier else qr.self_consistency_runs)
     sub_concurrency = deep_review_sub_concurrency(resolved.provider)
     print(

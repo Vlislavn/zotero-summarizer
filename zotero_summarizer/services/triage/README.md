@@ -52,7 +52,10 @@ a one-shot `feeds tick` exits after at most the paper in flight. `status` derive
 `ready`/`left` from the cache, excluding cooling-down keys from `left`, and reports
 failures in the top 60. `failure_status` supplies the backlog poll with `running`,
 `failed`, `reason`, `provider`, `progress`, and the active `review_failures` map
-for feed cards without reading the plan or review cache. The worker snapshots the current paper's position, title, start time
+for feed cards without reading the plan or review cache. Both Today reads include
+`preparation.review_activity`: positions of waiting feed jobs, total waiting jobs
+(both lanes, excluding jobs with a slot), and feed worker start times. These are
+process-local observations, not the preparation plan or queue state of another process. The worker snapshots the current paper's position, title, start time
 and mean duration of completed attempts in this run. The poll reads the step label
 from the existing in-memory deep-review status; no current paper means null progress. Provider
 errors reuse the deep-review recovery text and configured model/host, including
@@ -285,7 +288,7 @@ correlation is not rewritten as causation. Custom `prompts.refine` overrides
 replace this default. Prompt-contract tests check instruction presence and
 rendering only; source-grounded live review must validate actual faithfulness.
 
-A source goes to the model whole up to the feed provider's window (`_paper_body.text_cap`, as deep review: context window minus reserves, ~683k chars with the defaults on a remote provider); local/lean providers keep the 80,000-char floor, and only longer sources are mapped.
+A source goes to the model whole up to the feed provider's effective window (`_paper_body.text_cap`, context window minus prompt/output reserves; ~683k chars with remote defaults). A non-lean provider can set `deep_review_context_window_tokens` for an explicit whole-body window, including on a loopback OpenAI-compatible shim. Local providers without that override and lean providers use their configured caps; longer sources are mapped.
 
 Long full-text inputs reuse the library's source-safe mapper and the existing
 `quality_review.map_chunk_chars` setting instead of two unbounded halves. Maps

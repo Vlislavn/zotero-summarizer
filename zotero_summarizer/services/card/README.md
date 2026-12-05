@@ -68,6 +68,16 @@ question. `with_questions` adds `asked` for these results when projecting the
 Today response, including cached rows. No `no` answers or the combined
 code/data/weights criterion mark any specific fact.
 
+The card UI joins typed records, legacy collector fields, batch facts and stored
+review evidence. It keeps rule matches visible when the review marks the same
+criterion `no`. The common input is `facts.slots` (or `quality.card_facts.slots`
+for review facts): a list of `{slot, value, kind, source, quote, page, status}`
+records, with optional `section`/`asked`. `source` is `rule | review | jev`;
+wire `status` is `found | not_checked | unavailable | no_match`. A `found`
+record requires a quote; `value` is display text or an HTTP(S) URL where
+applicable; prompt `kind` is `example | template | released | unknown`. Slot
+keys are in `cardModel.js`. An empty slot does not assert absence.
+
 ## Facts (facts.py)
 
 Computes the facts, by **reusing existing machinery** — no new DB table, no migration,
@@ -78,16 +88,28 @@ The triage fallback uses `repositories.resolve_db_path()` so it honors a per-con
 collect_facts(PaperRef)                      cache: Settings.card_facts_dir/<stable_key>.json
       │                                       (source_sha · extractor_version · per-fact fetched_at/ttl)
       ├─ _fulltext  ── library._pdf_acquire (arXiv→Unpaywall→PMC→OpenAlex→bioRxiv)
-      │                 + library._paper_read_pdf (fitz text + PDF link annotations)
+      │                 + PyMuPDF (native page text order, with PDF link annotations)
+      ├─ _literal_facts ── nine quote-and-page candidates over the shared cleaned body
       ├─ _code      ── library._code_link.find_code_link (+ PDF-annotation URLs)
       │                 + third-party "released implementation" guard → own_live/promised/unclear/none
       │                 (no full text obtained → `unknown`, not a proven `none`)
       ├─ _published ── regex "what's published": prompts · eval protocol · judge-vs-human
       │                 validation WITH numbers · agent contracts · data  +  method checklist
-      │                 (scans the text minus its reference list; appendices stay —
-      │                 `library._paper_body._strip_references`)
+      │                 (references removed once; publication scan keeps disclosure blocks)
       └─ _authors   ── PDF header affiliations (boilerplate stripped) + OpenAlex h-index
 ```
+
+`_literal_facts.py` consumes the single cleaned review body. Repo observations use
+`_code` ownership and reachability rather than a second detector. It also scans for model sizes,
+prompts, variance/intervals, runs/seeds, limitations headings, participants/votes,
+and platform/demo. License statements use the raw text because cleaning can
+remove the notice. Native PDF page text order matches the review extractor;
+only matches locatable on a page become candidates. This path does not fetch
+URLs or call a model. `facts.py` maps collector statuses `not_found` → `no_match`
+and `unreadable` → `unavailable` at the card boundary. Empty and operational PDFs
+(or no PDF) cannot supply legacy full-text positives either. A positive means
+**Found in text · check the quote**, not verification of the claim, artifact
+ownership, liveness or completeness. Rules do not alter grades or Jev decisions.
 
 ## Contract
 
@@ -112,14 +134,20 @@ reachability), **artifacts 30 d** (text source, published chips, checklist),
 **h-index 90 d**. The cheap re-read is gated on the shortest TTL (liveness), so it
 never re-fetches; `force=True` recomputes. `source_sha` is the sha256 of the
 extracted text (content-change key); `extractor_version` invalidates on logic change.
+`read_facts` returns legacy or expired facts immediately, including those embedded in a
+cached AI card. `card-facts-4` refreshes one stale facts entry per process at a time; requests
+while busy use retained facts and do not enqueue PDFs. A later read can refresh them.
+A cold miss still collects on demand. Foreground collection joins an in-flight refresh
+for the same key. An unavailable source never replaces retained facts on disk or in an
+AI card. The refresh never regenerates cached AI prose.
 
 ## Network budget & failure
 
 Full text and OpenAlex reuse the app's cached clients. GitHub liveness goes through
 `integrations.github` (keyless HTML page, not the metered 60/h REST API) via
 `_code_link`, which caps at ≤3 live probes per paper. Every step fails soft: a dead
-source degrades to abstract-only facts / `status="none"` / `max_h_index=None`, never
-an exception. Honour `settings.offline_requested()` (passed through to
+source degrades to unavailable full-text slots, unknown code status, and
+best-effort author metadata. Honour `settings.offline_requested()` (passed through to
 `find_code_link`).
 
 ## Boundaries

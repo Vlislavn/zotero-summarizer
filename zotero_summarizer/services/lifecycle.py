@@ -16,6 +16,7 @@ from zotero_summarizer.services.triage import triage_jobs
 from zotero_summarizer.services._adapters import build_pdf_extractor
 from zotero_summarizer.services._common import LOGGER, settings, setup_logging, state
 from zotero_summarizer.services.config_io import read_config
+from zotero_summarizer.services.llm import routing_change
 from zotero_summarizer.settings import Settings, automatic_gate_updates_enabled
 from zotero_summarizer.storage import repositories as triage_db
 from zotero_summarizer.storage.corpus import EmbeddingCache
@@ -325,6 +326,7 @@ def startup(override_model: str | None = None, *, background: bool = True) -> No
     config = _load_config(current_settings, override_model)
     app_state = state()
     app_state.startup_today_ranker = config.today.ranker
+    routing_change.check(config, "startup-config-diff")
 
     _init_models(app_state, config, current_settings)
     _init_database(current_settings, app_state)

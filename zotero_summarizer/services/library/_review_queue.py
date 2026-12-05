@@ -61,8 +61,12 @@ class ReviewQueue:
         with self._lock:
             self._active[lane] -= 1
 
+    def waiting_keys(self) -> list[str]:
+        """One snapshot of both waiting lanes in dispatch order (no active jobs)."""
+        with self._lock:
+            return [k for lane in (INTERACTIVE, BACKGROUND) for k, _ in self._queued[lane]]
+
     def ahead(self, key: str) -> int | None:
         """Queued jobs that start before ``key``; ``None`` when it is not waiting."""
-        with self._lock:
-            order = [k for lane in (INTERACTIVE, BACKGROUND) for k, _ in self._queued[lane]]
+        order = self.waiting_keys()
         return order.index(key) if key in order else None
