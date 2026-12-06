@@ -112,17 +112,20 @@ source tasks open with `?task=`; the old Settings hashes resolve through `LEGACY
   title for the paper page and analyzed Today cards. Order: **AI TL;DR** → **evidence** → one quiet
   who-is-behind line. The TL;DR is ≤4 labelled one-line
   bullets (`New` / `Take` / `Caveat`; `card.ai.bullets`, never prose — a card without `bullets` is treated as
-  not generated) in a label column + text; the `Caveat` label is ochre. Code and gaps are not repeated
-  in the TL;DR. Published / Method / Code have fixed positions: Prompts, Data, one study detail,
-  Repo, and Platform. One keyboard- and touch-accessible `View evidence` disclosure shows the other
-  fields, source quote/location when recorded, and any disagreement between a literal match and the
-  review. A dash means not established; the disclosure distinguishes unchecked, unavailable and
-  checked with no supported match. `useTodayEvidence` still refreshes in-flight batch results.
-  The stored digest/rubric window supplies the partial-read marker; it estimates text input, not
-  evidence coverage. Rigor shows both the letter and assessed checklist basis, or explains why it
-  shows no letter. On Today a displayed mark-mode D links to the existing selection details.
-  On the paper page
-  and analyzed Today cards, with no TL;DR the row reads
+  not generated) in a label column + text; the `Caveat` label is ochre. The server's `Code` bullet is not shown (#308: it
+  repeated the code mark). On the paper page, where a review exists, a last `Not found` line (`cardModel.notFoundLine`)
+  names what is absent in the card facts AND answered "no" in the review checklist (`quality.rubric`); Today cards have no such line. Facts are 10 small icons + the code mark from the shared
+  inline-SVG set `components/ui/Icon.jsx` (lucide-style, stroke 1.5): *Published* (prompts, protocol, judge-vs-human,
+  contracts, data) | *Method* (baselines, ablation, uncertainty, external validation, reproducibility) | the GitHub mark
+  with a ✓/✗ dot. On the paper page the row shows only found facts; the card’s “more” has the full legend.
+  On Today all 11 icons and the legend are always visible: green = literal match, amber ring with an `AI`
+  badge = AI-found, faint = not found, dashed = unknown (full text not read or the fact was not checked).
+  A square marks a review-only positive, not a literal match. The checked line counts AI-found and literal
+  matches separately. If a check stopped after reading PDF text, the card says "Checked by rules only"
+  with the reason; "Full text unavailable" means no text was read. `useTodayEvidence` keeps per-key results
+  separate from triage counters and rereads any still-queued/running keys once after the run goes idle.
+  Tap a 44 px icon button or activate it with the keyboard to read its label, the criterion
+  question (`asked`) and quote for an AI result, or the repository link when supplied. With no TL;DR the row reads
   «AI TL;DR» + «Generate AI TL;DR»; the first use shows
   ONE consent line («The paper text will be sent to an external model (<provider>) to make the AI TL;DR. Allow?»,
   posts the GET's `boundary.token`), later taps generate at once (`POST /api/card/{key}/generate`). The fetch is

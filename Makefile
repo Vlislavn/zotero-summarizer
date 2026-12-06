@@ -1,4 +1,4 @@
-.PHONY: help install run iphone stop dev test lint check scan scan-diff review-quality deadcode-update deadcode-refresh deadcode-gates scan-overlaps
+.PHONY: help install run iphone stop dev test lint check scan scan-diff review-quality review-check smoke-tick deadcode-update deadcode-refresh deadcode-gates scan-overlaps
 .DEFAULT_GOAL := help
 
 # Prefer project-venv tools so targets work without activating it; fall back to PATH.
@@ -109,6 +109,12 @@ scan: ## Advisory code-health report, whole tree
 	  $(call tool,ruff) check --isolated --select C901 --config 'lint.mccabe.max-complexity = 15' zotero_summarizer --output-format concise 2>&1 | sed 's/^/  /' || true; \
 	else echo "warning: ruff not found; complexity block skipped" >&2; fi; \
 	true
+
+review-check: ## REQ-S6 gate: fails if a review cut below the paper body lacks the partly-read marker (DAYS=7)
+	@$(PY) tools/review_quality_report.py --project-root $(HOME_DIR) --days $(or $(DAYS),7) --strict >/dev/null
+
+smoke-tick: ## Post-merge smoke (REQ-S9): one real tick + one review on a COPY of HOME_DIR, then read the log
+	@tools/smoke_post_merge.sh $(HOME_DIR) $(KEY)
 
 review-quality: ## Advisory daily review-quality report + alerts (read-only; DAYS=14)
 	@$(PY) tools/review_quality_report.py --project-root $(HOME_DIR) --days $(or $(DAYS),14)

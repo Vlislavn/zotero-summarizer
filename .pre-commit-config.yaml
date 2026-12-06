@@ -32,6 +32,14 @@ repos:
         always_run: true
         stages: [pre-push]
 
+      # Would have caught the run_today_post_stages NameError (2026-12-04): a name used but never imported.
+      - id: undefined-names
+        name: undefined names (ruff F821/F822/F823)
+        entry: bash -c 'r=$(command -v ruff || echo .venv/bin/ruff); [ -x "$r" ] || { echo "ruff not found - install ruff (uv tool install ruff)" >&2; exit 1; }; "$r" check --isolated --select F821,F822,F823 zotero_summarizer tools --output-format concise'
+        language: system
+        pass_filenames: false
+        always_run: true
+
       - id: slop-check
         name: debug leftovers + code-in-head complexity blocked
         entry: python3 tools/precommit/check_slop.py slop-check

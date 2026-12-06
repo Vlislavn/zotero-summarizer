@@ -10,6 +10,7 @@ Enforcement runs explicitly via `make lint`; commit-hook installation is optiona
 | `check_import_policy.py` | AST-based static import rules (relative, aliased, multi-name and nested imports included); `runtime.py` cannot import `services/` or `api/` (including `api.errors`); services may import only `api.errors` and never `cli`; new service modules go in a domain subpackage |
 | `check_module_readme.py` | every package has a README; editing a package's code re-stages its README |
 | `check_slop.py` | debug leftovers + complexity limits block; heuristics are advisory (Tier 7, below); existing findings grandfathered |
+| `undefined-names` hook (ruff F821/F822/F823, `zotero_summarizer` + `tools`) | a name used but never defined or imported — would have caught the 2026-12-04 `run_today_post_stages` NameError; needs `ruff` on PATH or `.venv/bin/ruff`; a false positive gets an inline `# noqa: F821` with the reason |
 | `check_allowlists.py` | `reconcile`: flags STALE `slop_allowlist.txt` entries (run by the test suite) |
 | `slop_allowlist.txt` / `slop_severity.txt` | grandfathered slop findings (`<path>:<line>:<rule>`, empty) / per-rule severity overrides (`rule=off\|advise\|block`) |
 | deadcode-audit (`deadcode-gates` hook) | new orphan public symbols (tests do not count), Vulture ≥80% dead code, redundant transforms — **changed lines vs `BASE`**; hard import cycles (top-level imports; function-local ones are "soft", advisory) — **whole tree**; no cycle is allowlisted, a new hard cycle fails the hook |

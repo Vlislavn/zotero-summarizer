@@ -4,6 +4,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Current
 
 ## [Unreleased]
 
+- Today’s evidence pass can ask the configured local shim about checks Jev could not settle. A positive appears on the card only with a quote located in the paper.
 - Today preparation reviews missing papers in the first 15 cards before other feed picks. Startup gives that slice priority over library prewarm; reviews you request still go first in the queue.
 - When the model shim refuses a feed item for budget, queue or readiness, `feeds serve` waits until its next tick instead of exiting. The legacy backlog drain stops and reports the reason, leaving refused items unread for retry.
 - A SQLite lock while preparing a review’s Zotero note proposal no longer skips the paper presentation rebuild or marks the saved review as failed.

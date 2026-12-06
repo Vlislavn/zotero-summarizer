@@ -96,6 +96,7 @@ Precedence: **code default < `goals.yaml` < `data/calibration.json` < `ZS_*` env
 | `ZS_TODAY_RANKER` | `today.ranker` | str | goal_cos_v1 |
 | `ZS_EVIDENCE_PASS_ENABLED` | `evidence_pass.enabled` | bool | false |
 | `ZS_EVIDENCE_PASS_ALLOW_CLOUD` | `evidence_pass.allow_cloud` | bool | false |
+| `ZS_EVIDENCE_PASS_ALLOW_NON_PUBLIC_SOURCES` | `evidence_pass.allow_non_public_sources` | bool | false |
 | `ZS_EVIDENCE_PASS_MAX_PER_RUN` | `evidence_pass.max_per_run` | int | 60 |
 | `ZS_EVIDENCE_PASS_MAX_PER_DAY` | `evidence_pass.max_per_day` | int | 300 |
 | `ZS_EVIDENCE_PASS_MAX_USD_PER_DAY` | `evidence_pass.max_usd_per_day` | float | 1.0 |

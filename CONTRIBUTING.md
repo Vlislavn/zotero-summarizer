@@ -37,6 +37,12 @@ make check # complete local checks; no publication
 # Commit the intended files, then:
 tools/create-pr.sh 'Title' /path/to/body.md
 ```
+After merging a change that touches the tick, drain or review path, run `make smoke-tick`
+(one real tick and one review on a COPY of `HOME_DIR`; fails on a code-defect exception in the
+log; hosted evidence stays off; takes ~5 min and uses the configured review provider). `make review-check`
+fails if a stored review was cut below the paper body without the partly-read marker (REQ-S6;
+`DAYS=7` window). **Acceptance = a real run plus a before/after sample**, not a green unit test:
+stubbed functions hide missing imports and caps that no test reads.
 The publisher requires a clean committed PR branch and checks before pushing.
 Record observed feature results and limits using the [PR template](.github/pull_request_template.md);
 the open PR's manual acceptance list is [PR208 checklist](docs/validation/pr208/manual-checklist.md).

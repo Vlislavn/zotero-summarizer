@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from datetime import datetime
 from decimal import Decimal
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,14 +12,17 @@ from time import monotonic
 
 from zotero_summarizer import model_journal
 from zotero_summarizer.integrations import jev
-from zotero_summarizer.models.config import EvidencePassConfig
+from zotero_summarizer.integrations.llm import to_text
+from zotero_summarizer.models.config import EvidencePassConfig, GoalsConfig
+from zotero_summarizer.models.providers import ProviderType, ResolvedStage, resolve_stage
 from zotero_summarizer.runtime import request_memo
 from zotero_summarizer.services._common import LOGGER, settings, state
 from zotero_summarizer.services.card import evidence
 from zotero_summarizer.services.library import _jev_checklist, _paper_read_pdf, _pdf_acquire
 from zotero_summarizer.services.library._flight import FlightLatch, run_in_background
 from zotero_summarizer.services.library.app_library_reader import AppLibraryReader
-from zotero_summarizer.services.llm import jev_engine
+from zotero_summarizer.services.llm import factory, jev_engine
+from zotero_summarizer.services.llm.json_response import extract_json_blob
 from zotero_summarizer.services.triage import daily_select
 from zotero_summarizer.settings import offline_requested
 from zotero_summarizer.storage import today_evidence as repo
@@ -28,6 +32,7 @@ _LATCH = FlightLatch()
 _ASK_MICROUSD = 1800
 _CONFIRM_MICROUSD = 600
 _MAX_CLOUD_BYTES = 74_000  # T32 excerpt size: longer texts drew HTTP 400 from Jev (measured in T74)
+_SHIM_URL = "http://127.0.0.1:43112/v1"
 _PUBLIC_ROUTES = {"arxiv", "biorxiv", "pmc", "openalex", "unpaywall", "direct"}
 _CONTRACT = "today-evidence-v1"
 _PDF_FAILURE = {
@@ -158,14 +163,15 @@ def _check_pdf(db_path: Path, work: repo.Claim, detail: dict, acquired: _pdf_acq
     repo.save(db_path, work.key, state="running", reason="checking_evidence", facts=facts, coverage=coverage)
     if monotonic() >= deadline:
         return facts, coverage, "paper deadline reached", None
-    if not _config().allow_cloud:
-        return facts, coverage, None, None
-    if not acquired.anonymous_fetch or acquired.source not in _PUBLIC_ROUTES:
-        return facts, coverage, "cloud source not verified public — rules only", None
+    allow_cloud = _config().allow_cloud
+    public = (acquired.anonymous_fetch and acquired.source in _PUBLIC_ROUTES) or _config().allow_non_public_sources
     # Use the RSS paper title, never the PDF extractor's cache-filename fallback title.
     facts, cloud_coverage, reason, paused = _check_jev(
         db_path, work, deadline, facts, pdf, str(detail.get("title") or "")[:500], paper=paper,
+        use_jev=allow_cloud and public,
     )
+    if allow_cloud and not public and reason is None:
+        reason = "cloud source not verified public"
     return facts, cloud_coverage or coverage, reason, paused
 
 
@@ -173,16 +179,53 @@ def _text_coverage(pdf: dict) -> str:
     return "full_text" if pdf.get("pages") and all(page.strip() for page in pdf["pages"]) else "partial_text"
 
 
+def evidence_context(body: str) -> str:
+    return body.encode()[:_MAX_CLOUD_BYTES].decode(errors="ignore")
+
+
+def fallback_stage(config: GoalsConfig) -> ResolvedStage | None:
+    """Never route Today evidence to a hosted/paid provider or alternate endpoint."""
+    if not config.llm_enabled:
+        return None
+    stage = resolve_stage(config.llm_routing, "feed")
+    provider = stage.provider
+    if (provider.name == "pi-shim" and provider.type == ProviderType.openai and provider.auth_mode == "none"
+            and (provider.base_url or "").rstrip("/") == _SHIM_URL):
+        return stage.model_copy(deep=True)
+    return None
+
+
+def request_fallback(stage: ResolvedStage, prompt: str, *, deadline: float) -> dict | None:
+    """One lean request, with no automatic retries or off-loopback transport."""
+    client = None
+    try:
+        client = factory.build_client_for_provider(
+            stage.provider, stage.model, enable_thinking=False, local_only=True, no_transport_retries=True,
+            request_timeout_seconds=_pdf_acquire.remaining(deadline, float("inf")),
+        )
+        if monotonic() < deadline:
+            raw = client.prompt(prompt)
+            if monotonic() < deadline:
+                return extract_json_blob(to_text(raw))
+    except Exception as exc:  # evidence is best-effort; do not log paper text or provider bodies
+        LOGGER.info("Today evidence fallback unavailable (%s)", type(exc).__name__)
+    finally:
+        if client is not None:
+            client.close()
+    return None
+
+
 def _check_jev(db_path: Path, work: repo.Claim, deadline: float, facts: dict,
-               pdf: dict, title: str, *, paper: model_journal.Paper | None = None) -> tuple[dict, str | None, str | None, str | None]:
-    """Settle Jev facts, reporting a coverage override only if the excerpt was partial."""
+               pdf: dict, title: str, *, paper: model_journal.Paper | None = None,
+               use_jev: bool = True) -> tuple[dict, str | None, str | None, str | None]:
+    """Settle checklist facts without changing hosted Jev admission or spend."""
     keys = list(_jev_checklist.BANDS)
     started = monotonic()
-    target = None if offline_requested() else jev_engine.target("cloud")
-    if target is None:
-        _jev_checklist.record_journal(paper, keys, ({}, {}, set(), {"status": "unavailable"}),
-                                      seconds=monotonic() - started, reason="target_unavailable")
-        return facts, None, "Jev unavailable — rules only", "Jev unavailable"
+    offline = offline_requested()
+    target = jev_engine.target("cloud") if use_jev and not offline else None
+    holder = state().app_state
+    stage = fallback_stage(holder.config) if holder and not offline and _config().enabled else None
+    fallback = partial(request_fallback, stage, deadline=deadline) if stage else None
     sent = 0
     cost = 0
     paused = None
@@ -211,18 +254,24 @@ def _check_jev(db_path: Path, work: repo.Claim, deadline: float, facts: dict,
         return None
 
     body = pdf["full_text"]
-    context = body.encode()[:_MAX_CLOUD_BYTES].decode(errors="ignore")
-    settling = _jev_checklist.settle(target, keys, context, title, request=request, preserve_text=True)
-    _jev_checklist.record_journal(paper, keys, settling, seconds=monotonic() - started,
+    context = evidence_context(body)
+    settled = _jev_checklist.settle(target, keys, context, title, request=request, preserve_text=True, fallback=fallback)
+    audit = settled[3]
+    fallback_audit = audit.get("fallback")
+    if fallback_audit is not None:
+        fallback_audit.update(provider=stage.provider.name, model=stage.model)
+    timed_out = timed_out or monotonic() >= deadline
+    _jev_checklist.record_journal(paper, keys, settled, seconds=monotonic() - started,
                                   usd_estimate=cost / 1_000_000, body=context, preserve_text=True,
                                   reason=paused or ("paper_deadline_reached" if timed_out else None))
-    result = evidence.with_confirmed(facts, pdf, settling)
-    audit = settling[3]
-    coverage = "partial_text" if sent and (context != body or not audit.get("full_text_sent")) else None
+    result = evidence.with_confirmed(facts, pdf, settled)
+    coverage = "partial_text" if (sent or fallback_audit) and context != body else None
+    if sent and not audit.get("full_text_sent"):
+        coverage = "partial_text"
     if paused:
-        return result, coverage, f"{paused} — rules only" if sent else None, paused
-    if timed_out or monotonic() >= deadline:
+        return result, coverage, paused if sent else None, paused
+    if timed_out:
         return result, coverage, "paper deadline reached", None
-    if audit["status"] != "ok":
-        return result, coverage, "Jev unavailable — rules only", "Jev unavailable"
+    if use_jev and audit["status"] != "ok":
+        return result, coverage, "Jev unavailable", "Jev unavailable"
     return result, coverage, None, None

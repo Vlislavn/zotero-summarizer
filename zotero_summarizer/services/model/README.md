@@ -73,7 +73,7 @@ or forwarding `_model_dir` helper; pretrained dependency downloads retain their
 third-party cache policy, separate from these mutable application artifacts.
 
 `classifier_store.py` owns the single-artifact format: `{name}.zip` contains
-`model.joblib` and `metadata.json`, published together by one atomic replace.
+`model.joblib` and `metadata.json`, published together by one atomic replace (`write_archive` returns the file's sha256 taken inside the atomic write).
 History reads embedded metadata without unpickling; current-model cards read
 only the live object. Legacy `.joblib` inputs
 remain supported, deriving metadata from the object, never its JSON twin; ZIP

@@ -345,6 +345,7 @@ class ClassifierGateConfig(BaseModel):
 class EvidencePassConfig(BaseModel):
     enabled: bool = False
     allow_cloud: bool = False
+    allow_non_public_sources: bool = False  # owner opt-in: Jev may read text from library-session PDFs
     max_per_run: int = Field(default=60, ge=0)
     max_per_day: int = Field(default=300, ge=0)
     max_usd_per_day: float = Field(default=1.00, ge=0, allow_inf_nan=False)

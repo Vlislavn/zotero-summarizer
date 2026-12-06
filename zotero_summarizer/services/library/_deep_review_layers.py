@@ -155,7 +155,7 @@ def extra_layers(
             if ctx.abort.is_set():  # the digest failed: its error is the one to report
                 return paper_type_dump, {}
             LOGGER.warning("quality eval for %s failed: %s", ctx.item_key, exc)
-            _review_attempt.journal_rule('quality_rubric', lambda: {'status': 'error', 'reason': type(exc).__name__})
+            _review_attempt.journal_rule('quality_rubric', lambda reason=type(exc).__name__: {'status': 'error', 'reason': reason})
             quality_dump = QualityEval(quality_band="uncertain", basis="not_assessed").model_dump()
         return paper_type_dump, quality_dump
 

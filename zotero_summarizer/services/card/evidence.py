@@ -1,4 +1,4 @@
-"""Pure projection of PDF observations and confirmed Jev positives for Today."""
+"""Pure projection of PDF observations and grounded checklist positives for Today."""
 from __future__ import annotations
 
 import re
@@ -124,14 +124,16 @@ def record_rules(paper: model_journal.Paper, facts: dict, *, seconds: float, emp
 
 
 def with_confirmed(facts: dict, pdf: dict, settled: tuple) -> dict:
-    verdicts, quotes, grounded, _ = settled
+    verdicts, quotes, grounded, audit = settled
     spans = _spans(pdf)
     method = dict(facts["method_checklist"])
     # The combined code/data/weights item cannot prove either specific fact.
     for key in METHOD[:-1]:
         if method[key].get("present") or key not in grounded or verdicts.get(key) != "yes":
             continue
-        if observation := _observe(spans, quotes.get(key) or "", source="jev"):
+        decided_by = audit.get("items", {}).get(key, {}).get("decided_by", "jev")
+        source = "review" if decided_by == "llm" else "jev"
+        if observation := _observe(spans, quotes.get(key) or "", source=source):
             method[key] = dict(present=True, **observation)
     return dict(facts, method_checklist=method)
 
@@ -140,5 +142,5 @@ def with_questions(facts: dict) -> dict:
     """Add the criterion to the response, including evidence already in the cache."""
     method = facts.get("method_checklist", {})
     questions = {key: dict(fact, asked=criterion_question(key)) for key, fact in method.items()
-                 if key in METHOD[:-1] and fact.get("source") == "jev" and "asked" not in fact}
+                 if key in METHOD[:-1] and fact.get("source") in {"jev", "review"} and "asked" not in fact}
     return dict(facts, method_checklist={**method, **questions}) if questions else facts

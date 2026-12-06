@@ -72,10 +72,14 @@ are computed once and shared by the slate, `status` and the header count.
 independently of preparation. A process latch and DB-scoped file lock keep one
 serial worker across HTTP and daemon triggers. The cache-only batch uses stable
 feed keys and the same triage DB; it does not rank or log a new visit. Today evidence
-responses add `asked` to Jev facts, even from older cache rows, with no cache write
-or recheck. The worker checks PDF text without inference, then optionally permits hosted Jev.
-`unavailable` can mean the hosted check could not finish; `coverage` still reports whether the worker read
-PDF text. The worker reserves
+responses add `asked` to model facts, even from older cache rows, without a cache write
+or recheck. The worker applies literal PDF rules, then Jev when hosted consent and
+public-source checks pass (or `evidence_pass.allow_non_public_sources` is on). If configured for the loopback `pi-shim`, the feed stage
+gets one fallback request for unresolved items within the paper deadline: Jev’s
+candidate passages and neighbors, or the capped reference-stripped body if Jev
+settles nothing. `unavailable` can mean the hosted check could not finish even
+when local facts were saved; `coverage` still reports whether PDF text was read.
+The worker reserves
 paper attempts before acquisition and spend before each ask/confirmation; a spent
 or uncertain submission is not silently retried for the same feed revision.
 A later trigger can resume a capped tail. No review, grade, Add or label writes.
@@ -206,9 +210,9 @@ Deferred upgrade if this hurts ranking: a PMID→efetch abstract backfill in
 `integrations/` called before the gate. See
 [RSS subscriptions](../../../docs/features.md#rss-subscriptions).
 
-The Today evidence worker journals rules and all Jev checklist outcomes in the
-[local model journal](../../model_journal.md). This does not change the
-confirmed-only Jev facts saved for cards. Fresh fetches used to establish
+The Today evidence worker journals rule and checklist outcomes in the
+[local model journal](../../model_journal.md), including per-item `decided_by`
+and fallback model, scope and timing. Fresh fetches used to establish
 anonymous cloud eligibility are staged in a per-paper temporary directory,
 removed on normal or exception exit; separate shared-cache routes are unchanged.
 

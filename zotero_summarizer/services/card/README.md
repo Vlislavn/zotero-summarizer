@@ -61,11 +61,12 @@ Pure projection for the bulk Today evidence pass, separate from the on-demand
 facts collector. Repository URLs and registry IDs are literal observations; data
 needs explicit availability and a locator, and numeric uncertainty needs an endpoint.
 Each positive has a source quote and a page or section. A literal observation
-(`source: rule` or `pdf_annotation`) stays literal if Jev also reports it. Only
-confirmed Jev positives with locatable quotes can fill remaining Method items
-(`source: jev`). This confirms the quote is in the paper, not that it answers the
-question. `with_questions` adds `asked` for these results when projecting the
-Today response, including cached rows. No `no` answers or the combined
+(`source: rule` or `pdf_annotation`) stays literal if a model also reports it.
+Only positives with locatable quotes can fill remaining Method items
+(`source: jev` for confirmed Jev, `source: review` for the LLM fallback).
+The quote check verifies location, not whether it answers the question.
+`with_questions` adds `asked` for both model sources, including cached rows.
+No `no` answers or the combined
 code/data/weights criterion mark any specific fact.
 
 The card UI joins typed records, legacy collector fields, batch facts and stored

@@ -152,6 +152,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--project-root', type=Path, required=True, help='Selected Zotero Summarizer project (read only)')
     parser.add_argument('--days', type=int, default=14, help='Days shown, ending at the newest review/call day (default 14)')
+    parser.add_argument('--strict', action='store_true',
+                        help='Exit 1 if a stored review cut below the paper body has no partly-read marker (REQ-S6)')
     args = parser.parse_args()
     settings = Settings.load(project_root=args.project_root, load_env=False)
     try:
@@ -190,6 +192,8 @@ def main() -> None:
     alerts = _alerts(records, calls, days)
     print('\n' + ('\n'.join(alerts) if alerts else 'No alerts.'))
     sys.stdout.flush()
+    if args.strict and any('without a partly-read marker' in alert for alert in alerts):
+        sys.exit(1)
 
 
 if __name__ == '__main__':
