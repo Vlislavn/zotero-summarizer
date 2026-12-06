@@ -13,10 +13,13 @@ Fail-fast posture:
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from zotero_summarizer.domain import normalize_arxiv_id, normalize_doi
+from zotero_summarizer.domain import VERDICT_SOURCE_AUTO_QUALITY, normalize_arxiv_id, normalize_doi
+from zotero_summarizer.storage.feeds_constants import DECISION_AWAITING_REVIEW, DECISION_GATE_REJECTED, DECISION_TRIAGED_PENDING
 from zotero_summarizer.services._io import connect_sqlite_ro
 
 
@@ -112,6 +115,22 @@ def fetch_decided_content_keys(
     dois.discard("")
     arxiv_ids.discard("")
     return dois, arxiv_ids
+
+
+def today_feed_counts(db_path: Path, *, now: datetime) -> dict[str, int]:
+    """Counts of persisted feed rows by *current* decision, not a drain event history."""
+    midnight = datetime.combine(now.astimezone().date(), datetime.min.time()).astimezone()
+    cutoff = midnight.astimezone(timezone.utc).isoformat(sep=" ", timespec="seconds")
+    with closing(open_ro(db_path)) as conn:
+        counts = dict(conn.execute("""
+            SELECT decision, count(*) FROM processed_feed_items
+            WHERE created_at >= ? GROUP BY decision
+        """, (cutoff,)).fetchall())
+        auto_hidden, = conn.execute("SELECT count(*) FROM label_verdicts WHERE source = ?",
+                                    (VERDICT_SOURCE_AUTO_QUALITY,)).fetchone()
+    return {"processed_today": sum(counts.values()), "model_rejected_today": counts.get(DECISION_GATE_REJECTED, 0),
+            "kept_today": sum(counts.get(key, 0) for key in (DECISION_TRIAGED_PENDING, DECISION_AWAITING_REVIEW)),
+            "auto_quality_labels": auto_hidden}
 
 
 __all__ = [

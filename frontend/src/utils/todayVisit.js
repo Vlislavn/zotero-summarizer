@@ -1,4 +1,5 @@
 import { readStorage, writeStorage } from './safeStorage.js';
+import { formatDuration } from './stepModelStatus.js';
 
 export const TODAY_VISIT_QUERY = ['today-visit'];
 export const TODAY_MEMBERS_QUERY = ['today-members'];
@@ -7,7 +8,8 @@ export const VISIT_LIMIT = 15;
 
 function validPaper(paper) {
   return paper && Number.isSafeInteger(paper.item_id) && paper.item_id > 0
-    && typeof paper.item_key === 'string' && paper.item_key.length > 0;
+    && ((typeof paper.item_key === 'string' && paper.item_key.length > 0)
+      || (paper.role === 'unreviewed' && typeof paper.stable_feed_key === 'string' && paper.stable_feed_key.length > 0));
 }
 
 export function readTodayVisit() {
@@ -23,13 +25,23 @@ export function readTodayVisit() {
   return { id: 'unreadable', invalid: true, members: [] };
 }
 
+// The optional archive can exceed the browser's storage quota. Keep it in the
+// visit cache for navigation; a browser reload preserves only the recent pool.
+export function serializeTodayVisit(visit) {
+  const { archive: _archive, ...recent } = visit;
+  if (!recent.preparation?.review_activity) return JSON.stringify(recent);
+  const { review_activity: _activity, ...preparation } = recent.preparation;
+  return JSON.stringify({ ...recent, preparation });
+}
+
 // The same owner publishes Today and shared-reader feedback. A stale selection
 // response cannot replace another tab's newer shortlist; carried request IDs can
 // still receive their own acknowledgement, without replacing any other member.
 export function updateTodayVisit(client, transform, expectedId) {
   const cached = client.getQueryData(TODAY_VISIT_QUERY);
   const stored = readTodayVisit();
-  const current = stored && stored.id !== cached?.id ? stored : cached;
+  // A promotion in another tab appends a member without changing the visit ID.
+  const current = stored && (stored.id !== cached?.id || stored.members.length > cached.members.length) ? stored : cached;
   if (expectedId !== undefined && (current?.id || null) !== expectedId) {
     client.setQueryData(TODAY_VISIT_QUERY, current);
     return { updated: false };
@@ -37,11 +49,12 @@ export function updateTodayVisit(client, transform, expectedId) {
   if (!current && expectedId === undefined) return { updated: false };
   const next = transform(current);
   if (!next) return { updated: false };
-  const serialized = JSON.stringify(next);
+  const serialized = serializeTodayVisit(next);
   // A refetch that changed nothing must not write storage or publish a new object: every
   // write re-renders the slate and wakes other tabs through the `storage` event (3 s polling
   // while a carried action resolves would do that forever).
-  if (cached?.id === current?.id && serialized === JSON.stringify(current) && readStorage(TODAY_STORAGE_KEY) === serialized) {
+  if (current && cached?.id === current.id && next.archive === current.archive
+    && serialized === serializeTodayVisit(current) && readStorage(TODAY_STORAGE_KEY) === serialized) {
     return { updated: true, saved: true };
   }
   const saved = writeStorage(TODAY_STORAGE_KEY, serialized) && readStorage(TODAY_STORAGE_KEY) === serialized;
@@ -54,13 +67,24 @@ export function startTodayReviewAction(client, visitId, itemKey, priority) {
   if (!visitId) throw new Error('Return to Today before submitting a decision from this link.');
   if (client.isMutating({ mutationKey: ['today-selection'] })) throw new Error('Wait for the new shortlist before submitting a decision.');
   const action = { id: crypto.randomUUID(), kind: 'review', priority, phase: 'unconfirmed' };
-  let found = false;
-  const result = updateTodayVisit(client, current => ({ ...current, members: current.members.map(member => {
-    if (member.paper.stable_feed_key !== itemKey) return member;
-    found = true;
-    return { ...member, action };
-  }) }), visitId);
-  if (!result.updated || !found) throw new Error('This Today shortlist changed. Return to Today before submitting a decision.');
+  let promoted = false;
+  const result = updateTodayVisit(client, current => {
+    const member = current.members.find(row => row.paper.stable_feed_key === itemKey);
+    if (member) return { ...current, members: current.members.map(row => row === member ? { ...row, action } : row) };
+
+    const row = [...(current.overflow ?? []), ...(current.unreviewed ?? []), ...(current.archive?.rows ?? [])]
+      .find(paper => paper.stable_feed_key === itemKey);
+    if (!row) return null;
+    const paper = row.role ? row : { ...row, role: 'unreviewed' };
+    if (current.members.length >= VISIT_LIMIT) throw new Error(`Your shortlist is full (${VISIT_LIMIT}). Decide or remove a card first.`);
+    if (!validPaper(paper) || current.members.some(row => row.paper.item_id === paper.item_id)) return null;
+    promoted = true;
+    return { ...current, members: [...current.members, { paper, selectionPolicy: current.selectionPolicy ?? current.members[0]?.selectionPolicy ?? null,
+      selectionId: current.id, facts: null, action }] };
+  }, visitId);
+  if (!result.updated) throw new Error('This Today shortlist changed. Return to Today before submitting a decision.');
+  // The new membership gets its own query. Invalidate retained snapshots without refetching old IDs.
+  if (promoted) client.invalidateQueries({ queryKey: TODAY_MEMBERS_QUERY, refetchType: 'none' });
   return action.id;
 }
 
@@ -92,7 +116,7 @@ export function finishTodayReviewAction(client, actionId, response, error) {
 
 export function matchesMember(paper, facts) {
   return facts?.available === true && facts.item_id === paper.item_id
-    && facts.item_key === paper.item_key
+    && (facts.item_key === paper.item_key || (paper.role === 'unreviewed' && paper.item_key === undefined))
     && (facts.stable_feed_key || '') === (paper.stable_feed_key || '');
 }
 
@@ -153,14 +177,38 @@ export function createTodayVisit(slate, previous) {
     seenKeys.add(paper.item_key);
     if (paper.stable_feed_key) seenKeys.add(paper.stable_feed_key);
   }
-  return { version: 1, id, createdAt: new Date().toISOString(), members, preparation: slate.preparation ?? null, unreviewed: slate.unreviewed ?? [] };
+  // Carried actions still own active slots; their displaced analyzed picks remain browseable.
+  const overflow = [...slate.papers.filter(p => !seenIds.has(p.item_id)), ...(slate.overflow ?? [])];
+  return { version: 1, id, createdAt: new Date().toISOString(), members, preparation: slate.preparation ?? null,
+    unreviewed: (slate.unreviewed ?? []).map(paper => ({ ...paper, role: 'unreviewed' })),
+    overflow, funnel: slate.funnel, cardPreview: slate.card_preview,
+    selectionPolicy: slate.selection_policy, revealed: VISIT_LIMIT };
 }
 
-// Preparation status captured with the shortlist; visits saved before it show none.
-export function preparationText(preparation) {
+// The counts below describe the last selection, not the live run.
+export function preparationProgressText(preparation) {
   if (!preparation || !(preparation.left > 0)) return null;
   return `At selection: ${preparation.ready} analyzed papers ready, ${preparation.left} ${
     preparation.running ? 'still being analyzed' : 'not analyzed yet'}.`;
+}
+
+export function livePreparationText(progress, now) {
+  if (!progress) return 'Analyzing papers…';
+  const { index, total, title, step, started_at, avg_seconds } = progress;
+  const minutes = Math.max(0, Math.floor((now - Date.parse(started_at)) / 60000));
+  const elapsed = Number.isFinite(minutes) ? `${minutes || 'Less than 1'} min so far` : null;
+  const detail = [step?.replace(/…$/, ''), elapsed].filter(Boolean).join(', ');
+  const average = avg_seconds == null ? '' : ` About ${formatDuration(avg_seconds)} per paper.`;
+  return `Analyzing papers: ${index} of ${total}${title ? `. Now: ${title}` : ''}${detail ? ` (${detail})` : ''}.${average} Press New Shortlist to include finished ones.`;
+}
+
+export function preparationText(preparation, llm) {
+  const { failed, reason, provider } = preparation || {};
+  if (failed > 0) return `${failed} ${failed === 1 ? 'paper' : 'papers'} could not be analyzed: ${reason}`;
+  // Setup already checked the deep-review route. Don't add another probe or reuse its raw error.
+  if (llm?.reachability !== 'unreachable' || !provider?.model || llm.default_model !== provider.model) return null;
+  const identity = [provider.model, provider.host].filter(Boolean).join(' at ');
+  return `The review model (${identity}) could not be reached.`;
 }
 
 const NOT_RECOMMENDED = {

@@ -12,7 +12,7 @@ from zotero_summarizer.services.library.review_eligibility import usable_review
 
 
 @pytest.mark.parametrize('stale', [False, True], ids=['ordinary-current', 'ordinary-stale'])
-def test_worker_no_pdf_preserves_current_prior_but_can_replace_stale_prior(config, paper_io, monkeypatch, stale):
+def test_worker_no_pdf_preserves_usable_prior_even_when_stale(config, paper_io, monkeypatch, stale):
     key = 'LIBR0038'
     client = ScriptedClient(cards=False)
     ctx = {'reader': paper_io.reader, 'config': config, 'extractor': paper_io.extractor,
@@ -49,12 +49,15 @@ def test_worker_no_pdf_preserves_current_prior_but_can_replace_stale_prior(confi
     stored = _review_cache._read_all(readonly=True)[key]
     assert 'interpretation' not in stored and 'interpretation_schema' not in stored['review_identity']
     assert stored['zotero_note_written'] is False
+    assert stored == prior and usable_review(stored)
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
     if stale:
-        assert stored['digest'] is None and stored['needs_pdf'] is True and stored['verification_audit'] is None
-        assert not usable_review(stored) and path.read_bytes() != before[0]
+        assert _review_cache.get_current_review(key) is None
+        outdated = _review_cache.get_usable_review(key)
+        assert usable_review(outdated)
+        assert outdated['review_freshness'] == {'status': 'outdated', 'reason': 'pdf_changed'}
         rebuild.assert_called_once_with(key)
     else:
-        assert stored == prior and (path.read_bytes(), path.stat().st_mtime_ns) == before
         assert usable_review(_review_cache.get_current_review(key))
         rebuild.assert_not_called()
     assert len(client.calls) == 2

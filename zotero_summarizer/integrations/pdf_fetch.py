@@ -84,6 +84,12 @@ def _download_public_pdf(
     return None
 
 
+def cached_path(url: str, cache_dir: Path) -> Path:
+    """Shared HTTP/browser URL-keyed cache path; a hit alone proves no access provenance."""
+    url_key = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
+    return cache_dir / f"{url_key}.pdf"
+
+
 def fetch_pdf(
     url: str,
     *,
@@ -98,9 +104,7 @@ def fetch_pdf(
     cache_dir = cache_dir.expanduser()
     cache_dir.mkdir(parents=True, exist_ok=True)
 
-    # Deterministic per-URL filename — lets us short-circuit on repeat fetches.
-    url_key = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
-    final_path = cache_dir / f"{url_key}.pdf"
+    final_path = cached_path(url, cache_dir)
     if valid_pdf_path(final_path, max_bytes=max_bytes):
         return final_path
     if offline_requested():
@@ -128,7 +132,7 @@ def fetch_pdf(
         )
         if body is None:
             return None
-        tmp_path = cache_dir / f"{url_key}.tmp"
+        tmp_path = final_path.with_suffix(".tmp")
         tmp_path.write_bytes(body)
         tmp_path.replace(final_path)
         return final_path

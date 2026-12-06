@@ -204,8 +204,62 @@ def _migration_review_feedback_parts(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE review_feedback ADD COLUMN fields_json TEXT NOT NULL DEFAULT '{}'")
 
 
+def _migration_today_evidence(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+        CREATE TABLE today_evidence (
+            feed_key TEXT PRIMARY KEY, revision TEXT NOT NULL, run_id INTEGER NOT NULL,
+            state TEXT NOT NULL CHECK(state IN ('queued', 'running', 'done', 'unavailable')),
+            reason TEXT, facts_json TEXT, coverage TEXT NOT NULL DEFAULT 'none',
+            checked_at TEXT, cloud_attempted INTEGER NOT NULL DEFAULT 0
+        )
+    """)
+    conn.execute("CREATE INDEX today_evidence_run_idx ON today_evidence(run_id, state)")
+    conn.execute("""
+        CREATE TABLE today_evidence_run (
+            slot INTEGER PRIMARY KEY CHECK(slot = 1), run_id INTEGER NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0, stopped_reason TEXT
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE today_evidence_usage (
+            day TEXT PRIMARY KEY, papers INTEGER NOT NULL DEFAULT 0,
+            reserved_microusd INTEGER NOT NULL DEFAULT 0
+        )
+    """)
+
+
+def _migration_gate_audit(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+        CREATE TABLE gate_audit_days (
+            day TEXT PRIMARY KEY, cutoff TEXT NOT NULL, through_id INTEGER NOT NULL,
+            snapshot_json TEXT NOT NULL
+        )
+    """)
+
+
 # Append-only, version-ordered. To change the schema, add a new Migration with
 # the next version number — never edit a shipped one or add inline ALTERs.
+def _migration_review_failures(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS review_failures (
+            item_key TEXT NOT NULL,
+            input_identity TEXT NOT NULL,
+            source_path TEXT NOT NULL,
+            source_kind TEXT NOT NULL,
+            failure_kind TEXT NOT NULL,
+            fields TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 1,
+            last_failed_at REAL NOT NULL,
+            PRIMARY KEY (item_key, input_identity)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_review_failures_time ON review_failures(last_failed_at)")
+
+
+def _migration_review_failure_details(conn: sqlite3.Connection) -> None:
+    conn.execute("ALTER TABLE review_failures ADD COLUMN rejection_details TEXT NOT NULL DEFAULT '{}'")
+
+
 TRIAGE_MIGRATIONS: list[Migration] = [
     Migration(1, "baseline_schema", _migration_baseline_triage),
     Migration(2, "offline_mutation_sync", _migration_offline_sync),
@@ -227,6 +281,10 @@ TRIAGE_MIGRATIONS: list[Migration] = [
     Migration(18, "verdict_proposal_snapshot", _migration_verdict_proposal),
     Migration(19, "review_feedback", _migration_review_feedback),
     Migration(20, "review_feedback_parts", _migration_review_feedback_parts),
+    Migration(21, "today_evidence", _migration_today_evidence),
+    Migration(22, "gate_audit", _migration_gate_audit),
+    Migration(23, "review_failures", _migration_review_failures),
+    Migration(24, "review_failure_details", _migration_review_failure_details),
 ]
 CORPUS_MIGRATIONS: list[Migration] = [
     Migration(1, "baseline_embedding_cache", _migration_baseline_corpus),
@@ -249,6 +307,10 @@ CORPUS_MIGRATIONS: list[Migration] = [
     Migration(18, "verdict_proposal_snapshot_alignment", _migration_baseline_corpus),
     Migration(19, "review_feedback_alignment", _migration_baseline_corpus),
     Migration(20, "review_feedback_parts_alignment", _migration_baseline_corpus),
+    Migration(21, "today_evidence_alignment", _migration_baseline_corpus),
+    Migration(22, "gate_audit_alignment", _migration_baseline_corpus),
+    Migration(23, "review_failures_alignment", _migration_baseline_corpus),
+    Migration(24, "review_failure_details_alignment", _migration_baseline_corpus),
 ]
 
 # Both namespaces advance in lockstep so one reported target stays meaningful;

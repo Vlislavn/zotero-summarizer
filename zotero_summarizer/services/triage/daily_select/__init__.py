@@ -52,6 +52,7 @@ from zotero_summarizer.services.triage.daily_select._querying import (
     fetch_decided_content_keys,
     fetch_handled_keys,
     fetch_rows_by_decisions,
+    today_feed_counts as today_feed_counts,
     open_ro,
 )
 from zotero_summarizer.storage.feeds_lookup import fetch_trashed_guids
@@ -197,6 +198,11 @@ def _unhandled_pool(conn) -> list[dict]:
     return rows
 
 
+def _memo_pool(conn):
+    return memoized(("unhandled_pool", conn.execute("PRAGMA database_list").fetchone()[2]),
+                    lambda: _unhandled_pool(conn))
+
+
 def _fetch_primary_unhandled(
     conn,
     *,
@@ -210,7 +216,7 @@ def _fetch_primary_unhandled(
     never-empty recent fallback. Returns ``(rows, fellback_to_recent)``.
 
     The single source of truth for "what's genuinely awaiting the user" —
-    the slate, header counter and rescoring consume this pool.
+    slate assembly and rescoring consume this pool.
     """
     if backlog_cap <= 0:
         raise ValueError(f"backlog_cap must be positive; got {backlog_cap}")
@@ -219,39 +225,12 @@ def _fetch_primary_unhandled(
     # One read per ``request_memo`` scope (daily: slate, preparation status, header
     # count); the window below is cheap. Callers get private row copies (columns are
     # scalars) because scoring mutates rows.
-    pool = memoized(
-        ("unhandled_pool", conn.execute("PRAGMA database_list").fetchone()[2]),
-        lambda: _unhandled_pool(conn),
-    )
+    pool = _memo_pool(conn)
     cutoff = now.astimezone(timezone.utc) - timedelta(hours=lookback_hours)
     recent = [row for row in pool if row_created_at(row) >= cutoff]
     if recent:
         return [dict(row) for row in recent], False
     return [dict(row) for row in pool[:backlog_cap]], bool(pool)
-
-
-def count_awaiting_unhandled(
-    db_path: Path,
-    *,
-    lookback_hours: int = 168,
-    backlog_cap: int = 25,
-    now: datetime | None = None,
-) -> int:
-    """Honest count of papers genuinely awaiting the user's add/trash decision.
-
-    Uses the exact same primary fetch + handled-drop the slate uses, so the
-    Today header counter and the slate can never disagree (the old raw
-    ``triaged_pending`` count included already-handled papers and lied).
-    """
-    effective_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    conn = open_ro(db_path)
-    try:
-        rows, _fellback = _fetch_primary_unhandled(
-            conn, lookback_hours=lookback_hours, backlog_cap=backlog_cap, now=effective_now,
-        )
-    finally:
-        conn.close()
-    return len(rows)
 
 
 def ranked_unhandled_candidates(
@@ -275,15 +254,26 @@ def ranked_unhandled_candidates(
 
 
 def _assemble_analyzed(
-    db_path: Path, *, K: int, lookback_hours: int, now: datetime | None,
+    db_path: Path, *, K: int, lookback_hours: int, now: datetime | None, older: bool, slate_id: str = "",
 ) -> DailySlate:
     from zotero_summarizer.services.library import deep_review  # lazy cross-domain read
 
-    candidates = ranked_unhandled_candidates(db_path, lookback_hours=lookback_hours, now=now)
-    return build_analyzed_slate(
-        candidates, deep_review.usable_reviews(), K=K, lookback_hours=lookback_hours,
-        **exploration_context(now),
-    )
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    cutoff = now - timedelta(hours=lookback_hours)
+    conn = open_ro(db_path)
+    try:
+        pool = _memo_pool(conn)
+    finally:
+        conn.close()
+    archive, recent = [], []
+    for row in pool:
+        (archive if row_created_at(row) < cutoff else recent).append(row)
+    candidates, _ = _prepare_cohort([dict(row) for row in (archive if older else recent)], False)
+    context = {"day": now.astimezone().date().isoformat()} if older else exploration_context(now)
+    slate = build_analyzed_slate(candidates, deep_review.usable_reviews(), K=K,
+                                 lookback_hours=lookback_hours, slate_id=slate_id, **context)
+    slate.funnel["older"] = len(archive)
+    return slate
 
 
 def _assemble_interleaved(
@@ -381,25 +371,14 @@ def assemble_daily_slate(
     now: datetime | None = None,
     quality_first: bool | None = None,
     policy: str = "legacy",
+    older: bool = False,
+    slate_id: str = "",
 ) -> DailySlate:
     """Build today's slate: ``policy="analyzed"`` (``/api/daily``) shows only
     eligible analyzed papers (``_analyzed``); ``"legacy"`` is role-allocated.
 
-    Legacy steps (see module docstring for the full contract):
-
-      1. Fetch ``awaiting_review`` + ``triaged_pending`` rows from the last
-         ``lookback_hours``.
-      2. Dedup by ``item_key`` keeping newest by ``created_at``.
-      3. Order the WHOLE pool by ``rank_score`` — the shared relevance ×
-         goal-text × prestige blend (``services/model/rank_blend``, same
-         primitive the Library queue uses). No pre-allocation truncation:
-         the surprise/diversity pickers see every candidate, so an
-         off-mainstream paper the composite ranks low is still reachable by
-         the role built to find it. ``backlog_cap`` only bounds the
-         never-empty fallback after handled/duplicate removal, not the
-         picker pool.
-      4. Attach pool-relative ``why`` chips (goal bands = cohort terciles).
-      5. Greedy role allocation with model_fallback rolling for empty roles.
+    The legacy picker ranks the entire unhandled window before allocating. Its
+    empty-window fallback applies ``backlog_cap``; analyzed Today has no filler.
 
     Empty pool is a *valid* domain state: the function returns a
     DailySlate with ``papers=[]``. That is NOT error swallowing — the API
@@ -408,7 +387,7 @@ def assemble_daily_slate(
     if K <= 0:
         raise ValueError(f"K must be positive; got {K}")
     if policy == "analyzed":
-        return _assemble_analyzed(db_path, K=K, lookback_hours=lookback_hours, now=now)
+        return _assemble_analyzed(db_path, K=K, lookback_hours=lookback_hours, now=now, older=older, slate_id=slate_id)
     if policy != "legacy":
         raise ValueError(f"unknown slate policy {policy!r}")
     if quality_first is None and rank_interleave_enabled():
@@ -490,6 +469,5 @@ __all__ = [
     "SlatePaper",
     "DailySlate",
     "assemble_daily_slate",
-    "count_awaiting_unhandled",
     "ranked_unhandled_candidates",
 ]

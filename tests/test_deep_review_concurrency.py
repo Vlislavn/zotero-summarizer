@@ -48,7 +48,7 @@ def _wire(monkeypatch, *, is_local, max_sub=None):
     """Stub the run ctx so only the provider's locality/cap matters (the fake
     ``_review_one`` ignores the rest)."""
     provider = types.SimpleNamespace(is_local=is_local, max_sub_concurrency=max_sub, lean_deep_review=False)
-    monkeypatch.setattr(deep_review, "_build_ctx", lambda reader=None: {"_provider": provider})
+    monkeypatch.setattr(deep_review, "_build_ctx", lambda reader=None: {"_provider": provider, "config": types.SimpleNamespace(research_goals=[], model_dump_json=lambda: "{}")})
     monkeypatch.setattr(deep_review.reading_queue, "get_cached_scoring", lambda _key: None)
 
 

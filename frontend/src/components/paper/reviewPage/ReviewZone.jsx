@@ -65,6 +65,7 @@ function StatusUnavailable({ status, runner }) {
 function ReviewBody({ deep, settling, runner, sectionOverlay, itemKey, facts, onFeedbackActive }) {
   const review = <PaperReview deep={settling ? { ...deep, review_freshness: null } : deep} flat sectionOverlay={sectionOverlay} facts={facts}
     methodCard={<MethodCard itemKey={itemKey} />}
+    goalBoardKey={hasUsableDigest(deep) ? itemKey : null}
     evidence={<EvidenceFold itemKey={itemKey} lost={deep.not_established_fields || []} />}
     onRegenerate={runner.checkingStatus ? null : () => runner.run()} />;
   return deep.reviewed_at
@@ -83,7 +84,7 @@ export default function ReviewZone({ deep, runner, sectionOverlay, itemKey, onFe
   const usable = hasUsableDigest(deep);
   // Card facts (#98) sit right under the verdict card; with no review yet they lead the zone.
   const showReview = reviewed && !running;
-  const facts = <PaperFactsCard cardKey={itemKey} variant="paper" rubric={deep?.quality?.rubric} />;
+  const facts = <PaperFactsCard cardKey={itemKey} variant="paper" quality={deep?.quality} />;
   return (
     <div className="space-y-3">
       {!showReview && facts}

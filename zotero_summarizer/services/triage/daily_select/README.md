@@ -14,23 +14,34 @@ takes `ranked_unhandled_candidates` (the same trash/handled/dedup pool, ranked b
 the control blend, no old-row fallback) and keeps only candidates whose review
 (current **or** outdated-but-valid, via `deep_review.usable_reviews`; an outdated
 review is badged, not dropped; only outdated reasons that keep the PDF bytes count — `pdf_changed`/`source_unresolved` stay out, via `review_eligibility.same_pdf_entry`) passes `_recommendation.recommendation`: usable digest, not `needs_pdf`,
-quality assessed (`full_text`/`non_paper`), no D/`flag` (`quality_gate.should_auto_hide`
-defaults). The standing-goal board is **not** a check (badge only: AUC 0.50 against owner verdicts, `data/perf-20261107/speed/goal-gate.md`). The first failing
+quality assessed (`full_text` with the shared effective grade, or `non_paper`), and a reading priority other than
+`dont_read`. `quality_gate.mode=mark` (default) adds `recommendation.quality_flag`
+(`grade`, `band`) without changing priority or eligibility. When a D is displayed,
+its chip links to this reason in the card’s selection details. Usable review
+observations forward the stored window (`body`, `cap`, `whole_body`) and a
+nonstandard digest basis for display only, including retained member refreshes.
+In `hide` mode the
+same rule excludes D or (C and `flag`) by default, not A/B with `flag`. The
+standing-goal board is **not** a check (badge only: AUC 0.50 against owner verdicts,
+`data/perf-20261107/speed/goal-gate.md`). The first failing
 check is the `reason`. Order: `propose_verdict` priority, `quality_bonus` of the
-independent grade (not under `goal_cos_v1`), rank key (goal cosine, see **Today ranker**), newest, row id; up to `K`; empty is valid. No roles,
+independent grade (`composite_v1` only), rank key (see **Today ranker**), newest, row id; up to `K`; empty is valid. No roles,
 quotas or interleave. `consumption` maps the effective read decision to
 original / selected_parts / brief. Eligibility is not Add eligibility. Today
 preparation (`services/triage/today_preparation`) uses the same pool and function.
 Library policy imports are deferred until a review is evaluated; importing feed
 selection does not initialize the review fleet and its own feed consumers.
 
-**Not-reviewed shelf (`DailySlate.unreviewed`).** Same pass as the analyzed policy: a candidate
-with no review a reader can use — no entry at all (`review_entry is None`) or a decision reason `no_current_review` / `source_unavailable` (`needs_pdf`); papers whose review is `pdf_changed`/`source_unresolved` (neither list), unusable or ineligible for quality are not "unreviewed") is collected, ordered by the same key (`rank_score`, newest, id) and the top `K`
-are returned as `role="unreviewed"` `SlatePaper`s. Cards and shelf keep one entry per normalized title (`services._common.normalized_title_key`, also used by the Library queue; best-ranked wins even across feed keys); shelf also skips titles already shown as cards. Each analyzed `SlatePaper` carries `review_freshness` (`{status, reason}`; the Today card shows an *Outdated review · Regenerate* line for `outdated`, Regenerate = the paper page's deep-review run). It adds no ranking, model call or setting and does
-not touch `require_review`: Add stays gated by a current review, shelf rows carry no verdict. `/api/daily`
-slims each row to `item_id, stable_feed_key, title, feed_name, why` plus cached card `bullets` (cache-only
-`card.cached_bullets`); `today_exposure` logs them as members with `role="unreviewed"`; the card prewarm
-(`services/card/background.top_keys`, which reuses the one ranked pool) also covers them so the TL;DR is usually ready.
+**Browse snapshot.** `overflow` contains analyzed papers outside the first K;
+`unreviewed` contains candidates without a usable review (no current review or
+full text unavailable), in rank/newest/id order. Both carry full `SlatePaper`s.
+They do not consume active member slots. Only one normalized title is shown,
+with analyzed copies taking precedence. Same-PDF outdated reviews still carry
+`review_freshness` and a Regenerate link. `funnel` distinguishes the ranked pool
+before title dedup, quality-screen exclusions, displayable rows, and older
+unhandled rows. The older window is opt-in and does not run exploration.
+Positions and local-day age are fixed at selection. Browsing does not trigger a
+review or hosted model call; the opt-in ranker can fill a local vector cache.
 
 **Today ranker (`_goal_rank`, ranker id `goal_cos_v1`, default).** Evidence
 (`data/perf-20261107/signal-lab/signal-lab.md`): within-day AUC on the owner's Today
@@ -48,29 +59,52 @@ composite order. Final Today order = `(propose_verdict band, goal_cos key, newes
 | `promote_band` | not on Today | Library queue only |
 | composite / prestige | not in the key | no signal beyond goal cosine |
 
-`ZS_TODAY_RANKER=composite_v1` restores the previous order (relevance×goal×prestige
-blend + quality bonus). Operational setting, strict parser (`settings.today_ranker`),
-outside review identity; its id is stamped on every `today_exposure` line (schema 2).
+`composite_v1` restores the previous order (relevance×goal×prestige blend +
+quality bonus). `runtime.today_ranker` reads the startup choice: `ZS_TODAY_RANKER`,
+then `today.ranker` in `goals.yaml`, then `goal_cos_v1`. Config and slate assembly
+share the stable IDs in `today_ranker_modes.py`. The ranker is outside review
+identity; its id is stamped on every `today_exposure` line (schema 2).
 **Team-draft interleaving vs composite: OFF.** `_assemble_interleaved` merges two
 *legacy* role slates and `interleave_log`/`tools/eval_interleave.py` hard-code the arms
-`a0`=control / `a2`=quality-first; the analyzed policy has no arms, so a goal-cos-vs-composite
-test needs a new arm name and log schema. Until then compare via the exposure log's ranker id.
+`a0`=control / `a2`=quality-first; this is separate from the pending-card comparison below.
 `selection_evidence.rank.basis` is `goal_cos` for this ranker.
-`selection_evidence.rank.goal` (both rankers, when `goal_sims` exists) is the goal text with the
+
+**Opt-in `goal_lib_v1` (`_library_rank`).** Within the current pool, sum the population
+z-scores of the `goal_cos_v1` key and the mean of up to five nearest MiniLM saved-paper
+cosines. Only library entries created before the scoring day qualify. Drop matching
+nonempty DOIs/titles and cosines ≥ 0.97. Missing library scores contribute zero after
+standardization. The existing analyzed and reading-priority tiers and tie-breakers
+are unchanged; when the library signal is entirely missing the order is goal-only.
+The blend sets `selection_evidence.rank.basis=goal_lib` without surfacing its key.
+
+**Opt-in `interleave_v1`.** Keep the `goal_cos_v1` analyzed tiers, exploration and
+pending membership. Rank that same deduped pending shelf by both goal cosine (A)
+and the saved-paper blend (B), scored against the full cohort. In each round a
+coin seeded by local day and slate ID chooses who drafts first. Both take their
+best remaining item. A shared first choice in a round is logged as `both` without
+changing the draft order. If no candidate has a library score or both shelf orders
+match, use A's order and log every pending card as `none`. In a competitive draft,
+a card without a library score is `none` if its rank didn't move, unless it was a
+shared pick. Attribution stays private; the API payload shape is unchanged.
+
+`selection_evidence.rank.goal` (when `goal_sims` exists) is the goal text with the
 highest cosine (`_goal_match.best_goal_text` over `parse_goal_sims`, the one `aux_context.goal_sims` parser that `row_goal_sim` also uses; candidate key `goal_text`): display only for the card's
 “Close to your goal “…”” line, never a ranking input; absent when the signal is unavailable.
 
 **Exploration (`_exploration`, analyzed policy only).** Up to `ZS_TODAY_EXPLORATION_SLOTS`
 (0–2, default 2) analyzed papers per local day are added from just below the bar and
 shown as `role="exploration"` ("Random check"), giving unbiased calibration data. Pool:
-`quality_excluded` with quality band `flag` only (grade D stays hidden; the former
-`no_goal_match` pool is gone with the goal check); picks up to the day limit. Pick order is the
+in `hide` mode only, `quality_excluded` with quality band `flag` and grade other
+than D (under defaults, C). This is a labeled calibration exception, not admission
+to the ranked pool. Pick order is the
 rendezvous hash of `(day, stable key)`; position is seeded by `(day, item id)`. Guards:
 items already shown today (`today_exposure.explored_today`) count toward the day limit
 and stay while unhandled; cards fill free slots, or displace only the lowest-ranked
 eligible card when it is not `must_read`, else the slot is dropped; the slate never
 exceeds `K`. Eligible `pool_size` is unchanged. Selection and results are logged by
 `services/triage/today_exposure`.
+
+Analyzed Today treats a full-text quality result without a letter as `quality_not_assessed`, not as a low grade or hide flag. Explicit non-paper relevance reviews remain eligible without a scientific letter.
 
 The legacy allocator (default `policy="legacy"`) still serves the render tick; the
 browser separately retains its bounded shortlist until explicit renewal.
@@ -223,7 +257,7 @@ background merge can never claim the day's log.
 
 | file | responsibility |
 |---|---|
-| `__init__.py` | public surface: `assemble_daily_slate` (K-scaled model quota, blend-ordered full pool; resolves `quality_flags.rank_quality_first_enabled()` once — or takes an explicit `quality_first` arg pinning the arm — and threads it through `attach_rank_scores`/`allocate` + the `low_relevance_hidden` count; dispatches to `_assemble_interleaved` when `rank_interleave_enabled()`), `_assemble_interleaved` (P3: both arms built, team-draft-merged, attribution logged), `count_awaiting_unhandled`; `_drop_handled` + `_drop_content_dupes` (DOI/arXiv guard, `_BLOCKING_DECISIONS`) + `_drop_trashed_guids` (stable-GUID "never show again" guard, `_TRASH_DECISIONS`/`_TRASH_OUTCOMES`); the primary-pool decision strings (`awaiting_review`, `triaged_pending`) come from `storage.feeds_constants`, not local copies |
+| `__init__.py` | public surface: `assemble_daily_slate` (K-scaled model quota, blend-ordered full pool; resolves `quality_flags.rank_quality_first_enabled()` once — or takes an explicit `quality_first` arg pinning the arm — and threads it through `attach_rank_scores`/`allocate` + the `low_relevance_hidden` count; dispatches to `_assemble_interleaved` when `rank_interleave_enabled()`), `_assemble_interleaved` (P3: both arms built, team-draft-merged, attribution logged); `_drop_handled` + `_drop_content_dupes` (DOI/arXiv guard, `_BLOCKING_DECISIONS`) + `_drop_trashed_guids` (stable-GUID "never show again" guard, `_TRASH_DECISIONS`/`_TRASH_OUTCOMES`); the primary-pool decision strings (`awaiting_review`, `triaged_pending`) come from `storage.feeds_constants`, not local copies |
 | `_querying.py` | read-only SQLite access (delegates to `_io.connect_sqlite_ro`); `fetch_decided_content_keys` returns normalized DOI/arXiv sets for decided / in-library papers (now also blocks on a trashing `final_outcome`, not just `decision`) (trashed GUIDs come from `storage.feeds_lookup.fetch_trashed_guids`, the single implementation shared with the daemon and review listing) |
 | `_candidate.py` | raw DB row → normalized candidate dict (scores, provenance, `goal_sim` via `row_goal_sim` = max over `aux_context.goal_sims`, KNOWN `citation_percentile`, positive-only `max_author_h_index` (legacy zero→unknown), `rank_score`); also extracts the quality-first inputs from `summary` (`row_relevance_score` = LLM 1-5 `relevance_score`, `row_triage_dim` for `goal_alignment`/`methodological_rigor`/`evidence_strength` — sparse, `None` = signal absent); `attach_rank_scores(quality_first=)` adapts the cohort to `rank_blend.blend_scores` (default) OR `rank_blend_quality.quality_first_key` (quality-first); `attach_quality_from_reviews` is the bridge that joins the deep_reviews cache onto each candidate's `quality` via its `stable_feed_key` (in-place Today review) OR `materialized_zotero_key` (post-materialize) (one cache read; LOUD-warns on a 0-match join); `stable_feed_key` is surfaced on the candidate + `SlatePaper` for the in-place review trigger; `row_*` string accessors share `_row_str`/`_obj_field`; `row_prestige` (display only) prefers OpenAlex field-normalized `citation_percentile` (already [0,1]) → LLM prestige → h-index → composite |
 | `_relevance.py` | heuristic, no-LLM reason chips. `attach_why` labels a whole cohort: goal chips key on the REAL `goal_sim` with pool-relative tercile bands (self-calibrating — mirrors the frontend `goalHighKeys` idiom; no absolute cosine constant). `goal_bands` requires ≥ 3 present positive goal_sims (a tercile needs 3 points) — with fewer the bands degenerate and a lone weak value (e.g. 0.2) would read "Strong goal match" right under the `weak_slate` "Light week" banner; below 3 it returns `(None, None)`, which suppresses goal chips entirely. Library chips key on `corpus_affinity` (engagement, labeled honestly: "Like papers you've saved" / "Off your usual track"); other thresholds reuse `domain`/`surprise` constants |

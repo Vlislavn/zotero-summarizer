@@ -63,7 +63,7 @@ def read_metadata(path: Path) -> dict[str, Any]:
 
 
 def write_archive(trained: Any, path: Path) -> None:
-    digest: str
+    digest = ""
 
     def write(target: Path) -> None:
         nonlocal digest

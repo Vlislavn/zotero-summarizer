@@ -1,17 +1,19 @@
-"""Explicit triage automation: hide shown papers by relevance floor or quality.
+"""Quality policy for Today and explicit triage automation.
 
-``fire_full`` runs only from the triage tick, never as a review-completion hook.
-Absent evidence does not hide; existing human labels are preserved. Model-derived
-quality remains separate from the fleet's advisory proposals. I/O errors propagate.
+Today can mark or exclude a reviewed paper. Only a triage tick in hide mode
+writes labels, never review completion. Existing human verdicts and auto-hides
+are preserved.
 """
 from __future__ import annotations
 
 import json
 import os
 import sqlite3
+from dataclasses import dataclass
 from typing import Any
 
 from zotero_summarizer.domain import VERDICT_SOURCE_AUTO_QUALITY, VERDICT_SOURCE_USER
+from zotero_summarizer.models.config import QualityGateConfig
 from zotero_summarizer.storage.repositories import (
     insert_or_update_label_verdict,
     list_all_label_verdicts,
@@ -31,23 +33,22 @@ def should_auto_hide(
     hide_grades: tuple[str, ...] = ("D",),
     hide_bands: tuple[str, ...] = ("flag",),
 ) -> tuple[bool, str]:
-    """``(hide, reason)`` for one row. Pure — no I/O.
+    """Return the gate verdict and reason without applying either rollout mode.
 
-    L1: ``relevance_score`` (the feed-stage LLM's 1-5) ``<= llm_floor`` → hide.
-    L2: deep-review ``grade`` in ``hide_grades`` OR ``quality_band`` in ``hide_bands``.
-    A ``None`` signal is NOT a hide (absent evidence ≠ bad quality). ``red_flags`` /
-    ``overstatements`` alone do NOT hide — they already cut the fleet confidence + render
-    a ⚠️ chip; hiding on them alone is too aggressive. D/flag is the full-text "bad
-    quality" verdict.
+    L2: a listed grade, or grade C with a listed quality band. L1: a feed-stage
+    relevance score at or below the floor. Missing evidence is not a verdict.
     """
     # L2 first (full-text evidence outranks the abstract-based LLM score when both exist).
     q = quality or {}
+    from zotero_summarizer.services.library._paper_type_checklists import effective_quality
+
+    q = effective_quality(q)
     grade = str(q.get("grade") or "").strip().upper()
     band = str(q.get("quality_band") or "").strip().lower()
     if grade and grade in hide_grades:
         return True, f"L2 grade {grade}"
-    if band and band in hide_bands:
-        return True, f"L2 band {band}"
+    if grade == "C" and band and band in hide_bands:
+        return True, f"L2 grade {grade}, band {band}"
     # L1: the abstract-based LLM score floor.
     if relevance_score is not None and int(relevance_score) <= llm_floor:
         return True, f"L1 llm_score {relevance_score}<={llm_floor}"
@@ -69,11 +70,12 @@ def apply_auto_quality_gate(
     db_path,
     reviews: dict[str, Any],
     *,
+    mode: str = "mark",
     llm_floor: int = 2,
     hide_grades: tuple[str, ...] = ("D",),
     hide_bands: tuple[str, ...] = ("flag",),
 ) -> int:
-    """Scan shown rows and auto-hide the bad-quality ones. Returns the count hidden.
+    """In hide mode, write labels for matching shown rows and return the count.
 
     ``db_path`` is the canonical ``Settings.triage_db_path`` (passed by the caller —
     matches the ``storage._repo_labels`` convention; never hardcoded here). Reads
@@ -85,7 +87,9 @@ def apply_auto_quality_gate(
     DB and malformed-payload errors propagate. Each hide commits separately;
     this is not a transaction over the full pass or concurrent human decisions.
     """
-    # Existing verdicts by item_key — skip any a human authored (never clobber).
+    if mode != "hide":
+        return 0
+    # Skip human verdicts and avoid rewriting prior automatic hides.
     existing = {v["item_key"]: v for v in list_all_label_verdicts(db_path)}
 
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
@@ -107,9 +111,11 @@ def apply_auto_quality_gate(
         item_key = (r["materialized_zotero_key"] or "").strip()
         if not item_key:
             continue
-        # Never clobber a human verdict.
-        prior = existing.get(item_key)
-        if prior is not None and prior.get("source") == VERDICT_SOURCE_USER:
+        prior = existing.get(item_key) or {}
+        source = prior.get("source")
+        if source == VERDICT_SOURCE_USER or (
+            source == VERDICT_SOURCE_AUTO_QUALITY and prior.get("user_priority") == "dont_read"
+        ):
             continue
         quality = (reviews.get(item_key) or {}).get("quality") or {}
         llm_score = _llm_relevance_score(r["shap_contribs_json"])
@@ -131,42 +137,50 @@ def apply_auto_quality_gate(
     return hidden
 
 
-def _gate_config() -> tuple[bool, int, tuple[str, ...], tuple[str, ...]]:
-    """Read the gate knobs from the live goals config (env wins). Returns
-    ``(enabled, llm_floor, hide_grades, hide_bands)``. Optional-feature boundary:
-    no config / no state → the ON / floor 2 / {D} / {flag} defaults (cold-start safe,
-    mirrors ``quality_flags.band_primary_enabled``)."""
+@dataclass(frozen=True)
+class GatePolicy:
+    mode: str
+    tick_enabled: bool
+    llm_floor: int
+    hide_grades: tuple[str, ...]
+    hide_bands: tuple[str, ...]
+
+
+def gate_policy() -> GatePolicy:
+    """Use the live project config with env overrides, including in an unconfigured process."""
     from zotero_summarizer.services._common import state
-    from zotero_summarizer.services.config_overrides import _as_bool
-    app_state = getattr(state(), "app_state", None)
-    config = getattr(app_state, "config", None) if app_state is not None else None
-    qr = getattr(config, "quality_review", None) if config is not None else None
+    from zotero_summarizer.services.config_overrides import _as_bool, _as_list
+
+    config = getattr(getattr(state(), "app_state", None), "config", None)
+    qr = getattr(config, "quality_review", None)
+    gate = getattr(config, "quality_gate", None)
+    mode_env = os.environ.get("ZS_QUALITY_GATE_MODE")
     enabled_env = os.environ.get("ZS_AUTO_QUALITY_GATE")
-    if enabled_env is not None:
-        enabled = _as_bool(enabled_env)
-    else:
-        enabled = bool(getattr(qr, "auto_quality_gate", True))
     floor_env = os.environ.get("ZS_AUTO_QUALITY_LLM_FLOOR")
-    floor = int(floor_env) if floor_env is not None else int(getattr(qr, "auto_quality_llm_floor", 2))
     grades_env = os.environ.get("ZS_AUTO_QUALITY_HIDE_GRADES")
-    grades = tuple(grades_env.split(",")) if grades_env is not None else tuple(getattr(qr, "auto_quality_hide_grades", ("D",)))
     bands_env = os.environ.get("ZS_AUTO_QUALITY_HIDE_BANDS")
-    bands = tuple(bands_env.split(",")) if bands_env is not None else tuple(getattr(qr, "auto_quality_hide_bands", ("flag",)))
-    return enabled, floor, grades, bands
+    return GatePolicy(
+        mode=QualityGateConfig(mode=mode_env).mode if mode_env is not None else getattr(gate, "mode", "mark"),
+        tick_enabled=_as_bool(enabled_env) if enabled_env is not None else getattr(qr, "auto_quality_gate", True),
+        llm_floor=int(floor_env) if floor_env is not None else getattr(qr, "auto_quality_llm_floor", 2),
+        hide_grades=tuple(_as_list(grades_env)) if grades_env is not None else getattr(qr, "auto_quality_hide_grades", ("D",)),
+        hide_bands=tuple(_as_list(bands_env)) if bands_env is not None else getattr(qr, "auto_quality_hide_bands", ("flag",)),
+    )
 
 
 def fire_full() -> int:
     """Apply configured L1/L2 filtering to all shown rows during a triage tick.
 
-    Disabled automation returns zero; cache/config/DB failures propagate to the
-    tick's error boundary, rather than masquerading as a successful empty pass.
+    Mark mode and disabled automation return zero without reading the cache or DB.
+    In hide mode, cache/config/DB failures propagate to the tick's error boundary.
     """
-    enabled, floor, grades, bands = _gate_config()
-    if not enabled:
+    policy = gate_policy()
+    if policy.mode != "hide" or not policy.tick_enabled:
         return 0
     from zotero_summarizer.services._common import settings as get_settings
     from zotero_summarizer.services.library import deep_review
     return apply_auto_quality_gate(
         get_settings().triage_db_path, deep_review.current_reviews(),
-        llm_floor=floor, hide_grades=grades, hide_bands=bands,
+        mode=policy.mode, llm_floor=policy.llm_floor,
+        hide_grades=policy.hide_grades, hide_bands=policy.hide_bands,
     )

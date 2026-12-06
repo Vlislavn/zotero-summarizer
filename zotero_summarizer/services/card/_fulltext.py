@@ -2,9 +2,8 @@
 
 No new network code: :mod:`services.library._pdf_acquire` resolves and downloads
 the PDF into the shared cache (arXiv → Unpaywall → PMC → OpenAlex → bioRxiv rung),
-and :mod:`services.library._paper_read_pdf` extracts the body text *and* the PDF
-hyperlink annotations (the ``/URI`` links that sit over "our code" anchors and are
-invisible to a plain-text regex). Everything fails soft to abstract-only facts.
+and PyMuPDF extracts text in the review extractor's page order plus PDF hyperlink
+annotations (invisible to plain-text rules). Unavailable text falls back to the abstract.
 """
 from __future__ import annotations
 
@@ -13,8 +12,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import fitz
+
 from zotero_summarizer.services._common import LOGGER
-from zotero_summarizer.services.library import _paper_read_pdf, _pdf_acquire
+from zotero_summarizer.services.library import _pdf_acquire
+from zotero_summarizer.services.library._paper_read_pdf import extract_link_uris
 
 if TYPE_CHECKING:
     from zotero_summarizer.services.card.facts import PaperRef
@@ -32,6 +34,7 @@ class FullText:
     pdf_path: str = ""
     source_sha: str = ""
     chars: int = 0
+    pages: list[str] = field(default_factory=list)
 
 
 def _sha(text: str) -> str:
@@ -39,12 +42,14 @@ def _sha(text: str) -> str:
 
 
 def _from_pdf(pdf: Path, source: str) -> FullText:
-    content = _paper_read_pdf.extract_pdf_content(pdf)
-    text = str(content.get("full_text") or "")
-    return FullText(
-        text=text, link_uris=list(content.get("link_uris") or []),
-        source=source, pdf_path=str(pdf), source_sha=_sha(text), chars=len(text),
-    )
+    # The review extractor uses PyMuPDF's native text order. Sorting by position
+    # can interleave columns and figure labels, changing which claims stay adjacent.
+    with fitz.open(pdf) as doc:
+        pages = [page.get_text("text").strip() for page in doc]
+        links = extract_link_uris(doc)
+    text = "\n\n".join(page for page in pages if page)
+    return FullText(text=text, link_uris=links, source=source, pdf_path=str(pdf),
+                    source_sha=_sha(text), chars=len(text), pages=pages)
 
 
 def get_fulltext(ref: "PaperRef", *, abstract: str = "") -> FullText:
@@ -58,7 +63,10 @@ def get_fulltext(ref: "PaperRef", *, abstract: str = "") -> FullText:
         LOGGER.info("card facts: PDF acquire failed for %s: %s", ref.key, exc)
         result = None
     if result is not None and result.path is not None:
-        return _from_pdf(result.path, result.source or "pdf")
+        try:
+            return _from_pdf(result.path, result.source or "pdf")
+        except (OSError, RuntimeError, ValueError) as exc:
+            LOGGER.info("card facts: PDF extraction failed for %s: %s", ref.key, exc)
 
     return FullText(text=abstract, source="abstract", source_sha=_sha(abstract), chars=len(abstract))
 

@@ -4,6 +4,62 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Current
 
 ## [Unreleased]
 
+- Today’s evidence pass can ask the configured local shim about checks Jev could not settle. A positive appears on the card only with a quote located in the paper.
+- Today preparation reviews missing papers in the first 15 cards before other feed picks. Startup gives that slice priority over library prewarm; reviews you request still go first in the queue.
+- When the model shim refuses a feed item for budget, queue or readiness, `feeds serve` waits until its next tick instead of exiting. The legacy backlog drain stops and reports the reason, leaving refused items unread for retry.
+- A SQLite lock while preparing a review’s Zotero note proposal no longer skips the paper presentation rebuild or marks the saved review as failed.
+
+- `deep_review_context_window_tokens` enables whole-body review on non-lean OpenAI-compatible routes, including loopback shims; changed route/prompt inputs mark reviews outdated. Quality grades need four assessed checks (all for shorter rubrics).
+- Claim splitting protects list labels, initials and abbreviations; mixed duplicate verdicts force rechecks. Corrections retain and reverify required fields; reference stripping recognizes wrapped citations.
+
+- Deep review keeps a completed quality grade when the advisory overstatement or shadow claim check fails. Transient errors in those checks get one short retry; an unsuccessful check is marked separately from a completed check with no findings.
+
+- Review grades require four assessed checks (or all checks for shorter rubrics). Unsupported positives never count; partial reads also require evidence for negatives. Partial input is labelled without a coverage percentage, and a missing-PDF retry cannot erase a retained review.
+
+- New deep reviews omit an equal-valued metric comparison unless the source reports results for both named systems; thresholds are not results. The rest of the review is still checked, and the omission is recorded in its verification audit.
+
+- When a card refresh cannot read the paper, its saved evidence stays visible; opening and generating the same card share the facts refresh.
+
+- Browser fetch no longer accepts known access-block pages as papers. Review text removes more reference lists without cutting off appendices, rejoins confirmed numeric table rows, and wraps saved web articles at word boundaries where possible.
+
+- Automatic brief rendering no longer retries a failed build every tick; it waits six hours (a bot-challenge page was fetched 17 times in a day).
+- Web articles with an emoji (for example ⚡) no longer fail the whole article download; emoji are dropped from the saved text.
+- Today’s retry cooldown check no longer loads stored rejection details on each poll. The local failure report still shows the full details, and Today’s ranker IDs and ordering are unchanged.
+
+- Today’s opt-in comparison no longer credits either ranker when saved-paper scores are unavailable or the orders match. The local report excludes shared and uncredited picks and warns when over 20% of shown pending cards are uncredited.
+
+- Today reads `today.ranker` from `goals.yaml` at startup, including `make iphone` launches. `ZS_TODAY_RANKER` still overrides it, and the default order is unchanged.
+
+- Today can opt into a blind comparison of its two goal-based orders on pending papers. The local exposure log records which ranker picked each card; `tools/interleave_report.py` joins those picks to normal verdicts. The default order is unchanged.
+
+- Today can opt into `ZS_TODAY_RANKER=goal_lib_v1` to combine goal similarity with similarity to saved Zotero papers. Reviewed-paper tiers and the default order are unchanged.
+
+- Today marks grade D and flagged grade C reviews without hiding them for quality. Feed ticks stop writing automatic quality labels by default. `ZS_QUALITY_GATE_MODE=hide` enables the narrower rule; existing labels are left in place.
+
+- Deep review waits for slow replies without resending the same request and skips a local thinking correction only if the exact same correction already failed. The journal records counts, not text, for unusually long replies.
+
+- Deep review drops only reading targets or writing reasons that contain numbers absent from the source, then verifies every remaining claim. If no reading targets remain, it withholds the reading recommendation.
+
+- Deep review keeps the verified digest when bounded repair cannot ground only the writing reasons. It marks those reasons as withheld, retains low friction, and leaves moderate or high friction unassessed.
+
+- Today rereads queued and running cards when an evidence run ends. Cards whose PDF text was read say “Checked by rules only” when a hosted check could not finish, instead of “Full text unavailable.”
+
+- Today and startup skip repeated source rejections for six hours (configurable), even after restart. Today cards show why; Generate review can still retry immediately. Timeouts and connection failures are not saved.
+
+- Failed reviews now retain short rejected claim fragments and numbers absent from the source selection in the local triage database. A read-only report counts failures by kind and field and shows their stored details.
+
+- Today evidence labels AI-found results separately from literal matches. Tap an AI-found icon to read the question and paper quote; about half the sampled AI quotes supported the claimed fact.
+
+- Model journal: keep local, time-limited decision records for Today evidence and paper review, including Jev abstentions. Export decisions joined to owner labels without storing full paper text or rendered prompts.
+
+- Today has a collapsed blind spot-check of up to ten gate rejects per day. Ratings never add to Zotero; a separate API summary estimates wanted rejects and reports a labelled-kept proxy recall with coverage and a bootstrap interval when enough ratings exist.
+
+- Today: optional evidence pass for Published, Method and Code, with PDF quotes and unknowns. Runs after triage or on request, off by default; Jev requires its own opt-in and budget. Evidence does not change order, grade or Add eligibility.
+
+- Today: full cards for papers waiting for review, with must / should / could saving without adding to Zotero. Analyzed papers come first; **Show more** reaches the full pool, header counts explain exclusions, and older papers can be browsed separately.
+
+- Today: **Triage backlog** shows the current step, papers scored and elapsed time. It checks feeds once and runs Today preparation work once per drain, instead of repeating it every batch.
+
 - Dev: hard import cycles fail `make lint` (`deadcode cycles`); the `storage` cycle is gone — DB path lives in `storage/db_core.py` (`set_db_path`, `resolve_db_path`; `repositories.DB_PATH` removed); dead dimension-override API removed, table kept; two complex functions split.
 - Obsidian: `zotero-summarizer candidates <note.md>` offers up to 10 saved papers for a note — local-model query and «useful?» filter (91 % relevant vs 72.6 % unfiltered on 19 notes), deep-review grade D dropped; read-only JSON for the vault button
 - Library hygiene: every app Add (Search, Today, Feed review) first looks for the same paper (DOI, arXiv id, title+year) and links it instead of creating a copy; Search Add and Apply approved now attach an open-access PDF; Jev files a new Add into topic collections (`topic_filing_enabled`, tree in `data/topics/tree.json`).
@@ -105,6 +161,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Current
 
 ### Changed
 
+- Today preparation and Generate review skip the goal board. Use **Show goal board** on a reviewed paper to build it. Saved reviews keep their existing freshness status.
 - Ops wording (#246): a note made for another Zotero library says so (header pending count refreshes after Apply/Reject); retrain text matches the restorable model history; plain model-card, readiness and Gate-rejected labels.
 - Weekly digests in plain words (#247): date ranges, “Worth a skim”, sentences instead of snake_case flags and raw gate scores, project use said once, link-only Telegram posts titled by their first text line, “2 comments” labels.
 - UI noise leftovers (#237): plain Ops pending-changes copy, one chevron for every disclosure (no native ▶), shared label style on paper-page rail headings, 8 px shorter iPhone nav.

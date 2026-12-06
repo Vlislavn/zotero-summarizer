@@ -259,7 +259,7 @@ def test_missing_source_placeholder_is_current_without_becoming_verified(audit_e
         config=audit_env.config, pdf_path=str(path), source_kind='override', focus_prompt='')
     missing = {'review_contract_version': _review_cache.REVIEW_CONTRACT_VERSION,
                'review_identity': identity, 'digest': None, 'needs_pdf': True}
-    _review_cache._write_one(KEY, missing)
+    _review_cache._write_all({KEY: missing})  # seed a legacy placeholder; publication now preserves the prior
     before = _review_cache._cache_path().read_bytes()
 
     assert identity['source_sha256'] == 'missing'
@@ -285,7 +285,7 @@ def test_placeholder_cannot_reconstruct_a_current_unaudited_digest(audit_env, sn
         entry['model_digest'] = {}
     elif snapshot == 'retained':
         entry['model_digest'] = {**raw['model_digest'], 'tldr': 'Unaudited reconstructed claim Ω.'}
-    _review_cache._write_one(KEY, entry)
+    _review_cache._write_all({KEY: entry})  # test reader admission, not replacement of raw
     before = _review_cache._cache_path().read_bytes()
 
     view = _review_cache.get_current_review(KEY)

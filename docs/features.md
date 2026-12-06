@@ -35,8 +35,8 @@ Telegram interests are separate and not synchronized. [UI](../frontend/src/pages
 
 ### Model routing
 
-Use **Settings → AI connection** to choose the default model, its fallback and any
-per-task model (feed triage, backlog, deep review). Pick a saved connection or **Add
+Use **Settings → AI connection** to choose the default model and any per-task
+model (feed triage, backlog, deep review), or save a **Fallback for deep review** for manual switching only. Pick a saved connection or **Add
 server**; **Connect** explicitly approves that exact address and authorization and fetches
 its model list, then you choose a model (or type its ID), select tasks, review the
 before/after impact and **Use** it, leaving other tasks and Telegram untouched. Keys come
@@ -116,84 +116,48 @@ into any list, offline. No scoring, topics or model. [Code](../zotero_summarizer
 ### Daily triage
 
 **Today** ranks RSS papers against your research goals and lets you **Add** or mark **Not interested**
-them; start and watch backlog triage there, while **Ops** monitors or cancels review jobs
-started from Library. Add requires a current full-text review; Not interested does not. must / should / could adds the paper to your Zotero Inbox in one tap (if Zotero is open, the Add waits — the banner and toast say to close Zotero and apply it in Ops › Feed review); Not interested adds nothing. Undo takes back the decision, never an item already in Zotero. Deciding a card (must / should / could / Not interested, or the bulk Add / Not interested) removes it from the list at once and shows one toast for 8 s: Undo restores the card undecided in place, and optional reason chips (positive set for must/should/could, negative set for Not interested) are offered in the toast. Decided papers are kept in the retained visit, so they are not re-shortlisted and do not come back on reload; a card that needs attention (failed action, read-marking or note error) stays. Adds that wait for Zotero show only in the banner “N papers wait for Zotero” with a link to Ops › Feed review. When every paper is decided Today says “All caught up”. The optional
+them; **More → Triage backlog** shows the current step, papers scored (out of the unread total
+when known), and elapsed time. **Ops** monitors or cancels review jobs started from Library.
+Today decisions save with or without a review. Must / should / could on a paper with a usable full-text review also adds it to your Zotero Inbox (if Zotero is open, the Add waits — the banner and toast say to close Zotero and apply it in Ops › Feed review). Without a usable review the decision saves and no Add is queued. Bulk Add still needs a review; Not interested adds nothing. Undo takes back the decision, never an item already in Zotero. Deciding a card (must / should / could / Not interested, or the bulk Add / Not interested) removes it from the list at once and shows one toast for 8 s: Undo restores the card undecided in place, and optional reason chips (positive set for must/should/could, negative set for Not interested) are offered in the toast. Decided papers are kept in the retained visit, so they are not re-shortlisted and do not come back on reload; a card that needs attention (failed action, read-marking or note error) stays. Adds that wait for Zotero show only in the banner “N papers wait for Zotero” with a link to Ops › Feed review. When every paper is decided Today says “All caught up”. The optional
 background daemon runs the same pipeline but never adds a paper to Zotero. Abstract-only
 triage never recommends a full read; that decision comes from the full-text review.
+Today warns when preparation could not analyze papers or the review model could not be reached;
+while analysis is running, Today shows the current paper, time spent and the average once available; if **New Shortlist** adds no papers because analyses failed, its result says why. The same banner lets you switch to a saved fallback or switch back (earlier reviews then show as outdated), and **Retry now** only retries failed papers.
 Today also records, locally only (`data/today-exposure/<day>.jsonl`; `ZS_TODAY_EXPOSURE_LOG=0`
 turns it off), which papers it showed, how long each stayed on screen and which links
-you opened, and adds up to two clearly marked "Random check" papers per day from just
-below its bar (`ZS_TODAY_EXPLORATION_SLOTS`) so the ranking can later be checked against
-unbiased data. When Zotero has not yet uploaded papers in your library to its cloud (they are missing on the iPad until it does), a line under the Today title says «N papers waiting for Zotero sync»; it is hidden at 0 and when Zotero cannot be read, and the app only reads Zotero's database to count them. A review that is outdated but still of the same PDF stays on Today with an *Outdated review · Regenerate* line (a different or unresolved PDF is left out). Below the cards, **Not reviewed yet (N)** lists the best-ranked papers that have no usable review (same ranking, no verdict buttons); opening one starts its full review on the paper page. [Code](../zotero_summarizer/services/triage/) · [Tests](../tests/test_review_eligibility.py) · [Source-mode boundary](../tests/test_abstract_reading_boundary.py).
+you opened. The quality gate defaults to marking grade D and flagged grade C with a
+**Quality flag** chip, not hiding them. `ZS_QUALITY_GATE_MODE=hide` enables exclusion
+for those grades, not for flagged grades A or B. In hide mode, up to two clearly
+labeled **Random check** papers per day can appear outside the regular ranking
+(`ZS_TODAY_EXPLORATION_SLOTS`). Switching modes does not undo earlier auto-hides.
+When Zotero has not yet uploaded papers in your library to its cloud (they are missing on the iPad until it does), a line under the Today title says «N papers waiting for Zotero sync»; it is hidden at 0 and when Zotero cannot be read, and the app only reads Zotero's database to count them. A review that is outdated but still of the same PDF stays on Today with an *Outdated review · Regenerate* line (a different or unresolved PDF is left out). The same list shows pending cards after reviewed papers, with relevance, the opening two sentences from the abstract, and the known review state instead of an empty TL;DR button. Queue position and time appear only when known. Unchecked facts are marked unknown and Add still needs a review. **Show more** reveals the rest without changing the order, and older papers can be browsed separately. Expand the header counts to see what the feed filter and quality check left out. Open a pending paper to run its review; finishing it does not move the card. **New shortlist** picks up the finished review and its tier if eligible. [Code](../zotero_summarizer/services/triage/) · [Tests](../tests/test_review_eligibility.py) · [Source-mode boundary](../tests/test_abstract_reading_boundary.py).
 
 ### Today cards
-
-Each Today paper has a **decision card**: the deterministic facts (full text, own code +
-liveness, what's published, who's behind it) plus, with your consent, grounded AI fields —
-an English TL;DR of at most four terse bullets — `New` (what is actually new), `Take` (a method,
-protocol or prompt you could reuse), `Caveat` (overclaim / missing baseline / weak eval) and `Code`
-(own repo or not); quotes are checked against the paper and a bullet is dropped rather than padded. Without
-consent (or with AI off / offline) the card is facts-only and says why. Cards use a
-separate `card` model (operational, never affecting a review) and are generated ahead of
-time for Today's top papers, so opening one is instant; generation respects a per-paper
-call cap, a daily token cap and a circuit breaker. [Code](../zotero_summarizer/services/card/).
+Today's optional evidence pass checks papers in the current browse order, including those waiting for review. Green icons mark literal matches in the paper, not proof that a repository belongs to the authors or that its code works. Amber `AI` icons mark possible matches: about half of 86 sampled quotes supported the claimed fact when judged on the quote alone. Open the icon to read the question and quote side by side. Unchecked or unsupported facts stay unknown. The pass never changes tier, grade, order or ability to Add. Triage backlog, the feed tick or `POST /api/daily/evidence/run` can start it. Reading Today and polling cached results do not start it. Set `ZS_EVIDENCE_PASS_ENABLED=1` in the server configuration to run local PDF rules. Enable `ZS_EVIDENCE_PASS_ALLOW_CLOUD=1` separately to send the paper title and extracted text from freshly fetched public PDFs to hosted Jev; browser-session and shared-cache PDFs stay local. Both flags default off. Maxima default to 60 attempts per run, 300 per local day, and $1.00 per local day in estimated Jev reservations (not an invoice cap). [Settings](overrides.md) · [Code](../zotero_summarizer/services/triage/today_evidence.py). Each Today paper has a **decision card**: the deterministic facts (full text, own code + liveness, what's published, who's behind it) plus, with your consent, grounded AI fields — an English TL;DR of at most four terse bullets — `New` (what is actually new), `Take` (a method, protocol or prompt you could reuse), `Caveat` (overclaim / missing baseline / weak eval) and `Code` (own repo or not); quotes are checked against the paper and a bullet is dropped rather than padded. Without consent (or with AI off / offline) the card is facts-only and says why. Cards use a separate `card` model (operational, never affecting a review) and are generated ahead of time for Today's top papers, so opening one is instant; generation respects a per-paper call cap, a daily token cap and a circuit breaker. [Code](../zotero_summarizer/services/card/).
 
 ### Library list
-
 **Library → Read next** shows one status row under the title, with the Library jobs control at its right edge (offline, load error, scoring, or `Scores updated … · N not scored · N Zotero changes to apply ›`) and one message per empty list, never stacked banners. **Filter** opens a sheet: searchable Collection and Tag that apply at once, Rigor, Goals, Code and Model guess chips with counts (Rigor and Code have a `Not reviewed` bucket), Journal, Prestige and **Show read papers**; applied filters show as chips with one **Clear all**, and the search text, filters and Show read are in the address. The closed **Library jobs** panel holds Rescore, **Send to Zotero…**, **Fetch missing PDFs…** and the top-pick reviews; a job's result appears in the status line. Send to Zotero and Fetch missing PDFs always ask first in a sheet (paper count, one backup line); the Send receipt shows the backup path and the failed and skipped counts. [Code](../frontend/src/components/library/LibraryStatusLine.jsx) · [Tests](../frontend/src/components/library/libraryStatus.test.js), [filters](../frontend/src/components/library/LibraryFilterSheet.test.jsx), [jobs](../frontend/src/components/library/LibraryJobsPanel.test.jsx).
 
 ### Library detail and verdicts
-
 Tap a Read next row to open the paper in a full-screen sheet (phone) or a split view (wide screen); the address carries `?open=`, ‹ › walk the undecided papers, and closing returns to the row. Choose a verdict in the bar: it saves at once, the row updates in place, the next undecided paper opens, and an 8 s **Undo** is offered (the ❌ tag request is sent after that window and cancelled by Undo; a batch of verdicts has one Undo). Opening a paper builds nothing and writes nothing. Keys: `j`/`k` move, `1`–`4` verdict, `z` undo, `Enter` open, `Esc` close, `/` search; they are silent while you type. [Code](../frontend/src/components/library/LibraryDetail.jsx) · [Tests](../frontend/src/components/library/LibraryDetail.test.jsx).
 
 ### Read next order
-
 Library → Read next has ONE **Order** list: Balanced (the server order), Relevance, My goals, Rigor first and Custom (four sliders), then Zotero's own fields (title, date added, …) with a direction arrow. A preset re-sorts the list at once on this device, remembered per device; your own Must read stay first, nothing is hidden, a line under the toolbar shows the shares and how many papers each signal is known for, and **Why it's here** in the opened paper shows its group, each signal's weight × value and the key. A Zotero field replaces the ranked order. While a search runs, offline, or when the model is not ready, the presets are disabled with the reason shown. Order changes only this list: Zotero rank numbers, «Review top N» and Today keep their own order. On a phone the shares line waits behind ⓘ. [Code](../frontend/src/utils/readNextOrder.js) · [Tests](../frontend/src/utils/readNextOrder.test.js).
 
 ### Reading reviews
-
-Open a paper in **Library** to get a digest, a reading plan beside the action, and
-figures; when the app downgrades **Read** to **Skim**, it shows why. Claims are checked
-against the original source, not the generated summary, which is still not scientific
-validation. On a remote model every judging step (digest, claim check, rubric, self-check,
-section one-liners) reads the whole paper once cleaned: reference lists, acknowledgements,
-funding/licence boilerplate and running headers are dropped, appendices stay. Only a paper
-beyond the model's context window is read in parts, with a visible "Long paper" note. Stale, incomplete or unverified reviews and figures are withheld or marked
-until rebuilt, a failed new attempt keeps the last valid review, and saved data is never
-silently rewritten. If a job's status is unknown, use the read-only retry; it never starts
-a duplicate review. Web articles are reviewed from extracted text, not a visual copy of the
-page. [Code](../zotero_summarizer/services/library/) · [Tests](../tests/test_review_source_boundary.py).
+Open a paper in **Library** to get a digest, a reading plan beside the action, and figures; when the app downgrades **Read** to **Skim**, it shows why. Claims are checked against the original source, not the generated summary, which is still not scientific validation. Review text drops identified reference lists, acknowledgements, funding/licence boilerplate and running headers while keeping appendices. Whole-body mode is the default for non-lean remote routes; `deep_review_context_window_tokens` enables it on any non-lean provider, including a loopback OpenAI-compatible shim. The cleaned body fits up to the effective window; above it the digest reads in parts and records a "Long paper" note, claims use the full cleaned body, and the rubric selects a window. Lean routes and local routes without an explicit window use configured caps and show a "Partial read" note when the body exceeds the cap. A changed prompt or route can make a saved review outdated. Valid outdated reviews stay visible with a reason and can be regenerated; incomplete reviews remain withheld. A failed new attempt keeps the last valid review, and stale or unverified figures are marked until rebuilt; saved data is never silently rewritten. If a job's status is unknown, use the read-only retry; it never starts a duplicate review. Web articles are reviewed from extracted text, not a visual copy of the page. [Code](../zotero_summarizer/services/library/) · [Tests](../tests/test_review_source_boundary.py).
 
 ### Method card
-
 On a paper's review page, **How it works** (above Findings, one fold: the card, then the digest's Methods and Limitations) explains the method: core idea, what it was compared against, what the authors claim is new, and up to three steps to repeat it. **Build card** reads the whole paper once with the review model; a row appears only if its quote is found in the paper, and each row's § opens that quote. It starts collapsed to a short paragraph (**Expand** shows all four blocks); a card that could not be tied to the paper shows only «Step-by-step view unavailable for this paper.»; a failed build can be retried after 5 minutes, and a card never changes the review. "Novelty N/5" is no longer shown. Closest-prior-work checking is not built yet. [Code](../zotero_summarizer/services/library/method_card/README.md) · [Tests](../tests/test_method_card.py) · [UI](../frontend/src/components/paper/review/MethodCard.jsx).
 
 ### Paper questions and notes
-
-Ask a question about a paper, even before it has a PDF or review, to get an answer quoted
-from its source, or an abstention when the source does not support one; answer modes that
-read the raw PDF need the PDF. Questions and manual notes are saved separately from
-answering, and a failed save keeps your draft with a **Retry** button instead of resending
-automatically. Leaving a paper with an unsaved note asks first: cancelling keeps the draft,
-and leaving never saves it silently. A note saved in the app is not yet confirmed in Zotero. [Code](../zotero_summarizer/services/library/review_questions.py) · [Tests](../tests/test_review_questions.py) · [UI](../frontend/src/pages/PaperReviewPage.jsx) · [Navigation tests](../frontend/src/pages/PaperReviewPage.test.jsx).
+Ask a question about a paper, even before it has a PDF or review, to get an answer quoted from its source, or an abstention when the source does not support one; answer modes that read the raw PDF need the PDF. Questions and manual notes are saved separately from answering, and a failed save keeps your draft with a **Retry** button instead of resending automatically. Leaving a paper with an unsaved note asks first: cancelling keeps the draft, and leaving never saves it silently. A note saved in the app is not yet confirmed in Zotero. [Code](../zotero_summarizer/services/library/review_questions.py) · [Tests](../tests/test_review_questions.py) · [UI](../frontend/src/pages/PaperReviewPage.jsx) · [Navigation tests](../frontend/src/pages/PaperReviewPage.test.jsx).
 
 ### Review feedback
-
-On a paper page, **Give feedback** outlines each part of the review (verdict, top sentence, rigor, red flags,
-metrics, strength/weakness, reading plan, findings, assessment, relevance, methods, code link; **Whole review** in the
-bar). Tap a part, pick any of eight reasons (such as "unsupported fact", "too long", "good as is") and/or write a note up
-to 1000 characters, then **Save**; Esc or **Done** leaves the mode. Feedback is stored per part, paper and review
-version, so a regenerated review starts clean; **Your feedback on this review** lists it with Edit and Withdraw. Each
-save writes an evidence package under `data/review_feedback/` (your words, the text each part showed, the review as stored,
-the paper text re-extracted from its PDF and a PDF copy up to 25 MB, with hash checks against what the review read).
-`zotero-summarizer review-feedback list|check` shows the packages and searches the part text in the paper; a recorded
-verdict appears as «Checked: …». All feedback downloads as one JSON file. No tokens or network are used.
-[Code](../zotero_summarizer/services/library/review_feedback.py) · [Tests](../tests/test_review_feedback_parts.py).
+On a paper page, **Give feedback** outlines each part of the review (verdict, top sentence, rigor, red flags, metrics, strength/weakness, reading plan, findings, assessment, relevance, methods, code link; **Whole review** in the bar). Tap a part, pick any of eight reasons (such as "unsupported fact", "too long", "good as is") and/or write a note up to 1000 characters, then **Save**; Esc or **Done** leaves the mode. Feedback is stored per part, paper and review version, so a regenerated review starts clean; **Your feedback on this review** lists it with Edit and Withdraw. Each save writes an evidence package under `data/review_feedback/` (your words, the text each part showed, the review as stored, the paper text re-extracted from its PDF and a PDF copy up to 25 MB, with hash checks against what the review read). `zotero-summarizer review-feedback list|check` shows the packages and searches the part text in the paper; a recorded verdict appears as «Checked: …». All feedback downloads as one JSON file. No tokens or network are used. [Code](../zotero_summarizer/services/library/review_feedback.py) · [Tests](../tests/test_review_feedback_parts.py).
 
 ### Saved papers from the command line
-
-`zotero-summarizer similar "<query>" [--limit 10] [--json]` runs the same «Meaning» search as the Library page without the server (one line per paper with a `zotero://` link; also works while Zotero holds its database locked: the last copy is used and marked stale). [Code](../zotero_summarizer/cli/_similar.py) · [Tests](../tests/test_cli_similar.py).
-`zotero-summarizer candidates <note.md> [--limit 10]` picks up to 10 saved papers for one Obsidian note: a local model (the Feed stage model; nothing leaves the machine) turns the note into an English query, the «Meaning» search returns 15 papers, and papers the note already links or was offered, papers whose deep review graded them D and papers the local model calls not useful are dropped. It prints JSON and never writes the note; the vault's «Кандидаты из Zotero» button adds the lines. [Code](../zotero_summarizer/cli/_candidates.py).
+`zotero-summarizer similar "<query>" [--limit 10] [--json]` runs the same «Meaning» search as the Library page without the server (one line per paper with a `zotero://` link; also works while Zotero holds its database locked: the last copy is used and marked stale). [Code](../zotero_summarizer/cli/_similar.py) · [Tests](../tests/test_cli_similar.py). `zotero-summarizer candidates <note.md> [--limit 10]` picks up to 10 saved papers for one Obsidian note: a local model (the Feed stage model; nothing leaves the machine) turns the note into an English query, the «Meaning» search returns 15 papers, and papers the note already links or was offered, papers whose deep review graded them D and papers the local model calls not useful are dropped. It prints JSON and never writes the note; the vault's «Кандидаты из Zotero» button adds the lines. [Code](../zotero_summarizer/cli/_candidates.py).
 
 ## Save results
 

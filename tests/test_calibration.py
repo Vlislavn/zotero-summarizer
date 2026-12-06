@@ -137,13 +137,13 @@ def test_digest_completeness() -> None:
 
 
 def test_tier2_picks_lean_when_adequate_and_faster(tmp_path: Path) -> None:
-    cfg = _default_goals_config()  # lean 12000, full 60000
+    cfg = _default_goals_config()  # lean ceiling vs full cap
     def run_digest(_t, _x, budget):
         secs = 1.0 if budget == cfg.quality_review.lean_max_text_chars else 3.0  # lean faster
         return _StubDigest(**_FULL), secs  # equal (full) completeness
     res = tier2_calibrate(cfg, tmp_path / "c.json", [("T", "body")], run_digest=run_digest)
     assert res["winner_max_text_chars"] == cfg.quality_review.lean_max_text_chars
-    assert read_calibration(tmp_path / "c.json")["entries"]["quality_review.max_text_chars"]["value"] == 12000
+    assert read_calibration(tmp_path / "c.json")["entries"]["quality_review.max_text_chars"]["value"] == res["winner_max_text_chars"]
 
 
 def test_tier2_reports_progress(tmp_path: Path) -> None:

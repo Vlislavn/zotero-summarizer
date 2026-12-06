@@ -7,20 +7,17 @@ fresh verdict WITHOUT chips clears any prior reasons (write semantics: a new
 decision owns its reasons). Undo retracts the row so the card returns to the
 undecided state.
 
-A positive pill also takes the paper-page Add path (``verdict_effects.add_feed_verdict_to_library``,
-#207): one Add attempt per decision, parked when Zotero is open. Undo never deletes a Zotero item.
-
-Split out of ``daily.py`` (at the module LOC cap) and mounted there with one
-``include_router`` line. Positive priorities still pass the shipped
-``require_review`` gate — the owner decided to keep it, so the UI offers
-"Generate a review first" rather than a silent write to his Zotero.
+A positive pill takes the paper-page Add path (``verdict_effects.add_feed_verdict_to_library``,
+#207) only if the paper has a usable review or is already in Zotero. Otherwise
+it saves the decision without attempting or queuing an Add. Undo never deletes a Zotero item.
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import sqlite3
-from typing import Any
+from datetime import datetime, timezone
+from typing import Any, Literal
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
@@ -28,7 +25,8 @@ from pydantic import BaseModel, Field
 from zotero_summarizer.api.errors import APIError
 from zotero_summarizer.services import interaction_log
 from zotero_summarizer.services.golden import label_verdicts, proposal_snapshot, verdict_effects
-from zotero_summarizer.services.triage import daily_actions
+from zotero_summarizer.services.library import review_eligibility
+from zotero_summarizer.services.triage import daily_actions, gate_audit
 from zotero_summarizer.storage import feeds as feeds_storage, repositories
 from zotero_summarizer.storage.feed_identity import row_feed_keys
 from zotero_summarizer.storage.feeds_lookup import materialized_key_for
@@ -102,6 +100,7 @@ class DailyVerdictRequest(BaseModel):
         ..., min_length=1,
         description="One of: must_read | should_read | could_read | dont_read.",
     )
+    surface: Literal["today_card", "gate_audit"] = "today_card"
     comment: str = Field(default="", description="Optional free-text rationale.")
     reasons: list[str] | None = Field(
         default=None,
@@ -131,25 +130,32 @@ def _add_outcome(db_path, golden_key: str, priority: str, *, repeat: bool) -> di
 
 
 async def submit_daily_verdict(body: DailyVerdictRequest) -> dict[str, Any]:
-    """Write one reviewed-positive / immediate-negative Today card label (+ chips)."""
+    """Write one Today card label (+ chips), independently of Add readiness."""
     if body.user_priority not in _VALID_DAILY_PRIORITIES:
         raise APIError(
             "validation_error",
             f"user_priority must be one of {_VALID_DAILY_PRIORITIES}; got {body.user_priority!r}",
             422,
         )
-    reasons_json = _reasons_json(body.reasons, "today_card")
+    reasons_json = _reasons_json(body.reasons, body.surface)
+    if body.surface == gate_audit.SURFACE:
+        result = await asyncio.to_thread(
+            gate_audit.record_verdict, _db_path(), body.item_id, body.user_priority,
+            comment=body.comment, reasons_json=reasons_json, now=datetime.now(timezone.utc),
+        )
+        if result is None:
+            raise APIError("audit_draw_changed", "This paper is no longer available for today's spot-check.", 409)
+        return result
 
     row = await asyncio.to_thread(_load_processed_row, body.item_id)
     if row is None:
         raise APIError("not_found", f"no processed_feed_items row with id={body.item_id}", 404)
 
-    if body.user_priority != "dont_read" and not await asyncio.to_thread(
-        daily_actions._materialized_key_for, row
-    ):
-        from zotero_summarizer.services.library.review_eligibility import require_review
-
-        await asyncio.to_thread(require_review, row)  # Owner-kept gate on Zotero writes.
+    review_required = (
+        body.user_priority != "dont_read"
+        and not await asyncio.to_thread(daily_actions._materialized_key_for, row)
+        and not await asyncio.to_thread(review_eligibility.review_ready, row)
+    )
 
     golden_key = row_feed_keys(row)[0]
     previous = await asyncio.to_thread(repositories.get_label_verdict, _db_path(), golden_key)
@@ -168,7 +174,9 @@ async def submit_daily_verdict(body: DailyVerdictRequest) -> dict[str, Any]:
         surface="today_card",
         comment=body.comment,
         reasons_json=reasons_json,
-        proposal_json=proposal_snapshot.build_proposal(surface="today_card", row=row),
+        proposal_json=proposal_snapshot.build_proposal(
+            surface="today_card", row=row, review_ready=False if review_required else None,
+        ),
     )
     if body.user_priority == "dont_read":
         await asyncio.to_thread(verdict_effects.cancel_pending_feed_add, _db_path(), golden_key)
@@ -180,8 +188,11 @@ async def submit_daily_verdict(body: DailyVerdictRequest) -> dict[str, Any]:
         model_priority=derived, comment=body.comment,
         human={"kind": "priority", "value": body.user_priority},
     )
-    # After the label is committed (a failed Add never undoes the decision), same Add as the paper page.
-    add = await asyncio.to_thread(_add_outcome, _db_path(), golden_key, body.user_priority, repeat=repeat)
+    if review_required:
+        add = {"add_attempted": False, "add_status": "review_required", "added_to_library": False,
+               "add_error": None, "zotero_key": None}
+    else:
+        add = await asyncio.to_thread(_add_outcome, _db_path(), golden_key, body.user_priority, repeat=repeat)
     return {"id": row_id, "item_key": golden_key, "reasons_saved": reasons_json is not None, **add}
 
 

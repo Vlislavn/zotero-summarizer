@@ -45,9 +45,6 @@ def _check_consumers(db, monkeypatch, expected, *, fallback, cap=25):
     assert {p.item_id for p in slate.papers} == set(expected)
     assert slate.fellback_to_recent is fallback
     assert slate.pool_size == len(expected)
-    assert daily_select.count_awaiting_unhandled(
-        db, now=NOW, lookback_hours=1, backlog_cap=cap,
-    ) == len(expected)
     result = rs.rescore_slate(lookback_hours=1, backlog_cap=cap)
     assert result["rescored"] == len(expected)
     with sqlite3.connect(db) as conn:
@@ -123,4 +120,4 @@ def test_invalid_candidate_timestamp_is_not_an_empty_slate(tmp_path):
     finally:
         conn.close()
     with pytest.raises(ValueError):
-        daily_select.count_awaiting_unhandled(db, now=NOW)
+        daily_select.assemble_daily_slate(db_path=db, now=NOW, quality_first=False)

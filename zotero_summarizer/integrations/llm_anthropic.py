@@ -46,6 +46,8 @@ _DEFAULT_TIMEOUT_SECS = 600.0
 class AnthropicLLMClient:
     """LLMClient over the native Anthropic messages API (see module docstring)."""
 
+    journal_route: tuple[str | None, str | None, bool] = (None, None, False)
+
     def __init__(
         self,
         *,
@@ -163,6 +165,9 @@ class AnthropicLLMClient:
             self._invocation.release()
 
     def _verify_response(self, response: Any) -> None:
+        from .llm_callbacks import observe_native_completion
+
+        observe_native_completion(response)
         if self._request is not None:
             self._request.terminal(response.model, response.stop_reason)
         if self._no_auth and response.stop_reason not in {'end_turn', 'stop_sequence'}:

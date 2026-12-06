@@ -20,9 +20,11 @@ function evidence(overrides = {}) {
   };
 }
 
+const graded = grade => ({ grade, assessed_total: 8, coverage_applicable: 6 });
+
 function card(overrides = {}) {
   return { item_id: 1, title: 'Synthetic paper', composite_score: 3, role: 'model',
-    quality: { grade: 'A' }, review_ready: true, selection_evidence: evidence(), ...overrides };
+    quality: graded('A'), review_ready: true, selection_evidence: evidence(), ...overrides };
 }
 
 function show(paper, selectionPolicy = 'control', onToggleSelect = () => {}) {
@@ -102,7 +104,7 @@ it('does not present the backend zero fallback as an observed weak score', () =>
 
 it('distinguishes same-relevance current evidence grades without implying scientific validation', () => {
   show(card());
-  show(card({ item_id: 2, title: 'Second paper', quality: { grade: 'D' } }));
+  show(card({ item_id: 2, title: 'Second paper', quality: graded('D') }));
   expect(screen.getAllByText('Relevance: moderate')).toHaveLength(2);
   expect(screen.getByText('Rigor A')).toBeTruthy();
   expect(screen.getByText('Rigor D')).toBeTruthy();
@@ -114,7 +116,7 @@ it.each([
 ])('keeps missing/unknown current quality distinct from a neutral grade: %s', (quality) => {
   show(card({ quality }));
   expect(screen.queryByText(/evidence grade unknown/)).toBeNull();
-  expect(screen.getByText(/A current usable review matched/)).toBeTruthy();
+  expect(screen.getByText(/not independent scientific validation/)).toBeTruthy();
   expect(screen.queryByText(/^Rigor [A-D]/)).toBeNull();
 });
 

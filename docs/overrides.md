@@ -1,7 +1,7 @@
 # Environment overrides (`ZS_*`)
 
-Operator escape hatch for the **system-owned** config knobs. A human edits only
-intent (`goals.yaml`); these override a validated code default without touching code.
+Override validated config defaults without editing code. Keep research intent and
+persistent settings such as the Today order in `goals.yaml`.
 
 Precedence: **code default < `goals.yaml` < `data/calibration.json` < `ZS_*` env**.
 
@@ -64,6 +64,7 @@ Precedence: **code default < `goals.yaml` < `data/calibration.json` < `ZS_*` env
 | `ZS_QUALITY_REVIEW_FLEET_PAPERS` | `quality_review.fleet_papers` | int | 8 |
 | `ZS_QUALITY_REVIEW_CALLS_PER_PAPER` | `quality_review.calls_per_paper` | int | 2 |
 | `ZS_QUALITY_REVIEW_AUTO_ON_TICK_K` | `quality_review.auto_on_tick_k` | int | 10 |
+| `ZS_QUALITY_REVIEW_FAILURE_RETRY_HOURS` | `quality_review.failure_retry_hours` | float | 6 |
 | `ZS_QUALITY_REVIEW_RENDER_ON_TICK_K` | `quality_review.render_on_tick_k` | int | 3 |
 | `ZS_QUALITY_BAND_PRIMARY` | `quality_review.quality_band_primary` | bool | false |
 | `ZS_RANK_QUALITY_FIRST` | `quality_review.rank_quality_first` | bool | false |
@@ -77,7 +78,7 @@ Precedence: **code default < `goals.yaml` < `data/calibration.json` < `ZS_*` env
 | `ZS_QUALITY_REVIEW_MAX_TEXT_CHARS` | `quality_review.max_text_chars` | int | 60000 |
 | `ZS_QUALITY_REVIEW_SELF_CONSISTENCY_RUNS` | `quality_review.self_consistency_runs` | int | 3 |
 | `ZS_QUALITY_REVIEW_LEAN_SELF_CONSISTENCY_RUNS` | `quality_review.lean_self_consistency_runs` | int | 1 |
-| `ZS_QUALITY_REVIEW_LEAN_MAX_TEXT_CHARS` | `quality_review.lean_max_text_chars` | int | 12000 |
+| `ZS_QUALITY_REVIEW_LEAN_MAX_TEXT_CHARS` | `quality_review.lean_max_text_chars` | int | 28000 |
 | `ZS_QUALITY_REVIEW_BATCH_GOAL_SUMMARIES` | `quality_review.batch_goal_summaries` | bool | true |
 | `ZS_QUALITY_REVIEW_UNPAYWALL_EMAIL` | `quality_review.unpaywall_email` | str | (empty) |
 | `ZS_QUALITY_REVIEW_SHADOW_CLAIM_CHECK` | `quality_review.shadow_claim_check` | bool | false |
@@ -91,6 +92,15 @@ Precedence: **code default < `goals.yaml` < `data/calibration.json` < `ZS_*` env
 | `ZS_AUTO_QUALITY_LLM_FLOOR` | `quality_review.auto_quality_llm_floor` | int | 2 |
 | `ZS_AUTO_QUALITY_HIDE_GRADES` | `quality_review.auto_quality_hide_grades` | list[str] | ('D',) |
 | `ZS_AUTO_QUALITY_HIDE_BANDS` | `quality_review.auto_quality_hide_bands` | list[str] | ('flag',) |
+| `ZS_QUALITY_GATE_MODE` | `quality_gate.mode` | str | mark |
+| `ZS_TODAY_RANKER` | `today.ranker` | str | goal_cos_v1 |
+| `ZS_EVIDENCE_PASS_ENABLED` | `evidence_pass.enabled` | bool | false |
+| `ZS_EVIDENCE_PASS_ALLOW_CLOUD` | `evidence_pass.allow_cloud` | bool | false |
+| `ZS_EVIDENCE_PASS_ALLOW_NON_PUBLIC_SOURCES` | `evidence_pass.allow_non_public_sources` | bool | false |
+| `ZS_EVIDENCE_PASS_MAX_PER_RUN` | `evidence_pass.max_per_run` | int | 60 |
+| `ZS_EVIDENCE_PASS_MAX_PER_DAY` | `evidence_pass.max_per_day` | int | 300 |
+| `ZS_EVIDENCE_PASS_MAX_USD_PER_DAY` | `evidence_pass.max_usd_per_day` | float | 1.0 |
+| `ZS_EVIDENCE_PASS_PER_PAPER_DEADLINE_SECS` | `evidence_pass.per_paper_deadline_secs` | float | 90 |
 | `ZS_CLASSIFIER_GATE_ENABLED` | `classifier_gate.enabled` | bool | true |
 | `ZS_CLASSIFIER_GATE_MODEL_NAME` | `classifier_gate.model_name` | str | lightgbm |
 | `ZS_CLASSIFIER_GATE_DROP_PRIORITIES` | `classifier_gate.drop_priorities` | list[str] | dont_read |
@@ -99,3 +109,25 @@ Precedence: **code default < `goals.yaml` < `data/calibration.json` < `ZS_*` env
 | `ZS_CLASSIFIER_GATE_N_FOLDS` | `classifier_gate.n_folds` | int | 5 |
 | `ZS_CLASSIFIER_GATE_RAW_SCORE_DONT_READ_BELOW` | `classifier_gate.raw_score_dont_read_below` | float | 0.0 |
 | `ZS_CLASSIFIER_GATE_AUDIT_SAMPLE_PER_TICK` | `classifier_gate.audit_sample_per_tick` | int | 1 |
+
+## Today order (process setting)
+
+To keep an order across restarts, including `make iphone`, add this to your `goals.yaml`:
+
+```yaml
+today:
+  ranker: goal_lib_v1
+```
+
+`ZS_TODAY_RANKER` overrides `today.ranker`. If neither is set, the default is
+`goal_cos_v1`. Calibration does not set the ranker. Restart, then choose **New shortlist**
+to replace a retained visit. To return to the default, unset the env var and remove
+the YAML key or set it to `goal_cos_v1`.
+
+- `goal_cos_v1`: order by goal similarity within each reading-priority tier (default).
+- `goal_lib_v1`: also consider similarity to saved Zotero papers using local MiniLM
+  embeddings. When unavailable, Today keeps the goal-only order.
+- `composite_v1`: use the older composite order.
+- `interleave_v1`: compare the two goal-based orders on pending papers only. Reviewed
+  papers still come first in the default order. No team is shown on the cards. Leave
+  `ZS_TODAY_EXPOSURE_LOG` enabled (the default) to read the comparison later.

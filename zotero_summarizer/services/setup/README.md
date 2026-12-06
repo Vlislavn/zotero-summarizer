@@ -77,8 +77,9 @@ cancellation before each endpoint. Doctor inference stays in that callback rathe
 than an executor that can detach an unfinished request on shutdown. New runs reset
 their current callback receipt; predecessor request fences remain separately
 retained. Callback results use only their own request slice, not earlier checks.
-Expected identity, owned native callback, actual HTTPX pre-send entry and terminal
-model/reason are distinct evidence. Text, callback return and client close cannot
+`SetupAttempt.bind_client` freezes the expected inference identity before client
+construction. Expected identity, owned native callback, actual HTTPX pre-send
+entry and terminal model/reason are distinct evidence. Text, callback return and client close cannot
 establish observed completion; pre-send entry is not remote acceptance. Unknown
 instrumentation cannot be relabelled as positive no-send proof. Safety receipts may
 be written before verification, while draft configuration files remain unchanged. Local-inference mode requires

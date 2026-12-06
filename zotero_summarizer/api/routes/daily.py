@@ -2,7 +2,8 @@
 
 - ``GET  /api/daily``                — assemble the daily slate
 - ``POST /api/daily/triage-backlog`` — drain the un-triaged backlog (remote model)
-- ``GET  /api/daily/triage-status``  — poll the backlog drain
+- ``GET  /api/daily/triage-status``  — poll the backlog drain and preparation failures
+- ``POST /api/daily/retry-preparation`` — retry failed Today preparation papers
 - ``POST /api/daily/rescore-slate``  — re-score the current slate in place (gate upgrade)
 - ``POST /api/daily/add-to-library`` — materialize cards into Zotero Inbox (positive label)
 - ``POST /api/daily/trash``          — record dont_read (negative label) + mark read
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import asdict
+from datetime import datetime, timezone
 from typing import Annotated, Any
 
 from fastapi import APIRouter
@@ -24,7 +26,10 @@ from zotero_summarizer.api.routes._daily_events import router as events_router
 from zotero_summarizer.api.routes._daily_members import router as members_router
 from zotero_summarizer.api.routes._daily_verdict import router as verdict_router
 from zotero_summarizer.runtime import request_memo
-from zotero_summarizer.services.triage import daily_actions, daily_select, today_exposure, today_preparation
+from zotero_summarizer.services.card import card
+from zotero_summarizer.services.triage import (
+    daily_actions, daily_select, gate_audit, today_evidence, today_exposure, today_preparation,
+)
 from zotero_summarizer.services._common import settings as get_settings
 from zotero_summarizer.storage import repositories
 
@@ -76,33 +81,10 @@ def _db_path():
     return get_settings().triage_db_path
 
 
-def _awaiting_review_total(lookback_hours: int = 168) -> int:
-    """Honest count of feed papers genuinely awaiting an add/trash decision.
-
-    Delegates to the slate's own handled-aware logic so the header counter and
-    the slate share one definition of "awaiting" (the old raw
-    ``triaged_pending`` count included already-handled papers and disagreed
-    with what the slate actually showed)."""
-    return daily_select.count_awaiting_unhandled(
-        _db_path(), lookback_hours=lookback_hours
-    )
-
-
 def _slate_to_payload(slate: daily_select.DailySlate) -> dict[str, Any]:
-    return asdict(slate)
-
-
-_SHELF_FIELDS = ("item_id", "stable_feed_key", "title", "feed_name", "why")
-
-
-def _shelf_payload(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Slim shelf rows (no abstract/scores) plus cached card TL;DR bullets (cache-only)."""
-    from zotero_summarizer.services.card import card
-
-    rows = [row for row in rows if row["stable_feed_key"]]
-    bullets = card.cached_bullets([row["stable_feed_key"] for row in rows])
-    return [{**{name: row[name] for name in _SHELF_FIELDS}, "bullets": bullets.get(row["stable_feed_key"], [])}
-            for row in rows]
+    payload = asdict(slate)
+    payload.pop("exposure_teams")  # team attribution is for the local log, not the browser
+    return payload
 
 
 def _attach_saved_verdicts(papers: list[dict[str, Any]]) -> None:
@@ -126,8 +108,8 @@ def _attach_saved_verdicts(papers: list[dict[str, Any]]) -> None:
         paper["user_priority"] = label_priorities.get(paper.get("item_id"))
 
 
-async def get_daily(K: int = 5, lookback_hours: int = 168) -> dict[str, Any]:
-    """Return today's slate of up to ``K`` papers across all RSS feeds."""
+async def get_daily(K: int = 5, lookback_hours: int = 168, older: bool = False) -> dict[str, Any]:
+    """Return up to K active members and the frozen browse order for the selected window."""
     if not (5 <= K <= 20):
         raise APIError(
             error="validation_error",
@@ -142,26 +124,50 @@ async def get_daily(K: int = 5, lookback_hours: int = 168) -> dict[str, Any]:
             ),
             status_code=422,
         )
-    with request_memo():  # review currentness and the unhandled pool are computed once per request
+    with request_memo():  # review identity and the unhandled pool are shared within the request
+        db = _db_path()
+        now = datetime.now(timezone.utc)
+        slate_id = today_exposure.new_slate_id()
         slate = await asyncio.to_thread(
-            daily_select.assemble_daily_slate,
-            db_path=_db_path(),
-            K=K,
-            lookback_hours=lookback_hours,
-            policy="analyzed",
+            daily_select.assemble_daily_slate, db_path=db, K=K,
+            lookback_hours=lookback_hours, policy="analyzed", now=now, older=older, slate_id=slate_id,
         )
         payload = _slate_to_payload(slate)
         # Intentional write (owner-approved Today exposure log): every GET is one visit, logged with a
         # fresh slate_id that the browser adopts; the exploration day limit reads this log back.
-        payload["slate_id"] = await asyncio.to_thread(today_exposure.record_slate, payload, k=K)
-        payload["unreviewed"] = await asyncio.to_thread(_shelf_payload, payload["unreviewed"])
-        payload["preparation"] = await asyncio.to_thread(today_preparation.status, _db_path())
-        await asyncio.to_thread(_attach_saved_verdicts, payload["papers"])
-        payload["awaiting_review_total"] = await asyncio.to_thread(
-            _awaiting_review_total, lookback_hours
+        payload["slate_id"] = await asyncio.to_thread(
+            today_exposure.record_slate, payload, k=K, slate_id=slate_id,
+            day=now.astimezone().date().isoformat(), teams=slate.exposure_teams,
         )
+        pending = payload["unreviewed"]
+        if pending:
+            preview, bullets = await asyncio.to_thread(card.cached_preview, [p["stable_feed_key"] for p in pending if p["stable_feed_key"]])
+            payload["card_preview"] = preview
+            for paper in pending:
+                paper["bullets"] = bullets.get(paper["stable_feed_key"], [])
+        if not older and K == today_preparation.TODAY_K and lookback_hours == today_preparation.LOOKBACK_HOURS:
+            today_preparation.remember_slate(db, slate)
+        payload["preparation"] = await asyncio.to_thread(today_preparation.status, db)
+        await asyncio.to_thread(_attach_saved_verdicts, payload["papers"])
+        payload["funnel"].update(await asyncio.to_thread(daily_select.today_feed_counts, _db_path(), now=now))
+        payload["awaiting_review_total"] = payload["funnel"].get("pool_total", 0)
+    keys = [paper.stable_feed_key for paper in (*slate.papers, *slate.overflow, *slate.unreviewed)
+            if paper.stable_feed_key]
+    payload.update(await asyncio.to_thread(today_evidence.status, _db_path(), keys))
     payload["showing"] = len(payload["papers"])
     return payload
+
+
+async def get_daily_evidence(keys: str = "") -> dict[str, Any]:
+    """Poll cached evidence and run counts without assembling or recording another slate."""
+    if len(keys) > 32768 or keys.count(",") >= 500:
+        raise APIError(error="validation_error", message="Too many evidence keys", status_code=422)
+    batch = list(dict.fromkeys(key.strip() for key in keys.split(",") if key.strip()))
+    return await asyncio.to_thread(today_evidence.status, _db_path(), batch)
+
+
+async def run_daily_evidence() -> dict[str, bool]:
+    return {"started": today_evidence.start(_db_path())}
 
 
 async def submit_role_verdict(item_key: str, body: RoleVerdictRequest) -> dict[str, Any]:
@@ -251,9 +257,21 @@ async def trigger_triage_backlog() -> dict[str, Any]:
 
 
 async def get_triage_status() -> dict[str, Any]:
-    """Poll the backlog-drain job status."""
+    """Poll backlog drain and preparation without ranking a slate."""
     from zotero_summarizer.services.triage import triage_backlog
-    return triage_backlog.status()
+    cached = await asyncio.to_thread(today_evidence.status, _db_path(), [])
+    preparation = await asyncio.to_thread(today_preparation.failure_status, db_path=_db_path())
+    return {**triage_backlog.status(), "preparation": preparation,
+            "evidence_run": cached["evidence_run"]}
+
+
+async def retry_preparation() -> dict[str, bool]:
+    """Retry this process's failed papers without starting a second preparation run."""
+    from zotero_summarizer.services._common import state
+
+    holder = state().app_state
+    limit = holder.config.quality_review.auto_on_tick_k if holder else 0
+    return {"started": today_preparation.start(_db_path(), limit=limit, retry_failed=True)}
 
 
 async def rescore_slate() -> dict[str, Any]:
@@ -302,7 +320,19 @@ async def trash_papers(body: BatchItemsRequest) -> dict[str, Any]:
     return await asyncio.to_thread(daily_actions.trash, body.item_ids)
 
 
+@router.get("/api/daily/gate-audit")
+async def get_gate_audit() -> dict[str, Any]:
+    return await asyncio.to_thread(gate_audit.today_draw, _db_path(), datetime.now(timezone.utc))
+
+
+@router.get("/api/daily/gate-audit/summary")
+async def get_gate_audit_summary() -> dict[str, Any]:
+    return await asyncio.to_thread(gate_audit.summary, _db_path())
+
+
 router.add_api_route("/api/daily", get_daily, methods=["GET"])
+router.add_api_route("/api/daily/evidence", get_daily_evidence, methods=["GET"])
+router.add_api_route("/api/daily/evidence/run", run_daily_evidence, methods=["POST"])
 router.add_api_route(
     "/api/daily/role-verdict", submit_role_verdict_body, methods=["POST"],
 )
@@ -311,6 +341,9 @@ router.add_api_route(
 )
 router.add_api_route(
     "/api/daily/triage-status", get_triage_status, methods=["GET"],
+)
+router.add_api_route(
+    "/api/daily/retry-preparation", retry_preparation, methods=["POST"],
 )
 router.add_api_route(
     "/api/daily/rescore-slate", rescore_slate, methods=["POST"],

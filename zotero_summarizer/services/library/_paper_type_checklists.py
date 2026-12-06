@@ -321,6 +321,24 @@ def spec_for(paper_type: PaperType | str | None) -> ChecklistSpec:
 _GRADE_BANDS = ((0.8, "A"), (0.6, "B"), (0.4, "C"), (0.0, "D"))
 
 
+MIN_ASSESSED_ITEMS = 4
+
+
+def _assessment_floor(spec: ChecklistSpec) -> int:
+    # A short standard is gradeable only if all its criteria were assessed.
+    return min(MIN_ASSESSED_ITEMS, len(spec.items))
+
+
+def effective_quality(quality: dict) -> dict:
+    """Project legacy grades through the same floor as newly computed coverage."""
+    if quality.get("basis") in {"non_paper", "not_assessed"}:
+        return {**quality, "grade": ""} if quality.get("grade") else quality
+    n = quality.get("coverage_applicable")
+    if type(n) is int and n < _assessment_floor(spec_for(quality.get("paper_type"))):
+        return {**quality, "grade": "", "quality_band": "uncertain"}
+    return quality
+
+
 @dataclass(frozen=True)
 class Coverage:
     """Transparent, glassbox grade derived from checklist coverage (no LLM number)."""
@@ -329,7 +347,7 @@ class Coverage:
     applicable: int
     fraction: float | None
     grade: str
-    band: str                       # flag | neutral | highlight | uncertain (no applicable checks)
+    band: str                       # flag | neutral | highlight | uncertain (too few assessed)
     missing_critical: list[str] = field(default_factory=list)
 
 
@@ -343,21 +361,24 @@ def coverage_grade(
     at ``flag``/``neutral`` regardless of the fraction — the existing asymmetric
     conservatism, now type-correct."""
     num = den = 0.0
+    met_count = applicable = 0
     missing_critical: list[str] = []
     for item in spec.items:
         verdict = rubric.get(item.key, "na")
         if verdict not in {"yes", "no"}:
             continue  # inapplicable or unassessed, not an empirical failure
+        applicable += 1
         weight = 2.0 if item.critical else 1.0
         den += weight
-        met = verdict == "yes" and item.key in grounded_yes
-        if met:
+        if verdict == "yes" and item.key in grounded_yes:
             num += weight
+            met_count += 1
         elif item.critical:
             missing_critical.append(item.key)
-    if not den:
-        return Coverage(0, 0, None, "", "flag" if has_red_flag else "uncertain")
-    fraction = round(num / den, 3)
+    fraction = round(num / den, 3) if den else None
+    if applicable < _assessment_floor(spec):
+        return Coverage(met_count, applicable, fraction, "", "uncertain", missing_critical)
+    assert fraction is not None
     grade = next(letter for thresh, letter in _GRADE_BANDS if fraction >= thresh)
     if has_red_flag or missing_critical:
         band = "flag" if (has_red_flag or len(missing_critical) >= 2) else "neutral"
@@ -367,8 +388,6 @@ def coverage_grade(
         band = "neutral"
     else:
         band = "flag"
-    met_count = sum(1 for it in spec.items if rubric.get(it.key) == "yes" and it.key in grounded_yes)
-    applicable = sum(1 for it in spec.items if rubric.get(it.key) in {"yes", "no"})
     return Coverage(met_count, applicable, fraction, grade, band, missing_critical)
 
 

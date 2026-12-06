@@ -10,6 +10,7 @@ scalar field automatically gets a ``ZS_<SECTION>_<FIELD>`` override and a row in
 ``docs/overrides.md`` (a test asserts the doc matches the registry — no manual drift).
 
 Precedence: code default < ``goals.yaml`` < ``data/calibration.json`` (Phase 3) < ``ZS_*`` env.
+``today.ranker`` is an operator choice, not a calibration knob.
 """
 from __future__ import annotations
 
@@ -20,10 +21,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from zotero_summarizer.models import GoalsConfig
-from zotero_summarizer.models.config import USER_OWNED_KEYS
+from zotero_summarizer.models.config import USER_OWNED_KEYS, TodayConfig
 
 # Non-scalar sections with no env override — edit goals.yaml (prompts are
 # multi-line; the Phase-5 prompt-variant mechanism is the real lever).
@@ -59,6 +60,8 @@ def _cast_for(annotation: Any) -> Callable[[str], Any] | None:
     origin = typing.get_origin(annotation)
     if origin in (list, typing.List, tuple, typing.Tuple):
         return _as_list
+    if origin is typing.Literal and all(isinstance(value, str) for value in typing.get_args(annotation)):
+        return str  # GoalsConfig validates the allowed values.
     if origin is typing.Union:
         args = [a for a in typing.get_args(annotation) if a is not type(None)]
         return _cast_for(args[0]) if len(args) == 1 else None
@@ -119,7 +122,7 @@ def apply_calibration(config: GoalsConfig, calibration_path: Path) -> GoalsConfi
         return config
     payload = json.loads(calibration_path.read_text(encoding="utf-8"))
     entries = payload.get("entries", {})
-    overrides = {path: entry["value"] for path, entry in entries.items()}
+    overrides = {path: entry["value"] for path, entry in entries.items() if path != "today.ranker"}
     if not overrides:
         return config
     data = config.model_dump(mode="python")
@@ -132,6 +135,14 @@ def apply_env_overrides(config: GoalsConfig) -> GoalsConfig:
     """Return ``config`` with every set ``ZS_*`` var applied and RE-VALIDATED — a bad
     env value (e.g. ``ZS_CLASSIFIER_GATE_MODEL_NAME=bogus``) fails loud, never silently."""
     overrides = {ov.path: ov.cast(os.environ[ov.env]) for ov in REGISTRY if ov.env in os.environ}
+    if (ranker := overrides.pop("today.ranker", None)) is not None:
+        # This used to be independent of GoalsConfig; don't revalidate unrelated
+        # omitted fields (whose defaults may not pass validators for explicit values).
+        try:
+            today = TodayConfig(ranker=ranker)
+        except ValidationError as exc:
+            raise ValueError(f"Invalid ZS_TODAY_RANKER: {exc}") from None
+        config = config.model_copy(update={"today": today})
     if not overrides:
         return config
     data = config.model_dump(mode="python")
@@ -166,8 +177,8 @@ def render_overrides_doc() -> str:
     lines = [
         "# Environment overrides (`ZS_*`)",
         "",
-        "Operator escape hatch for the **system-owned** config knobs. A human edits only",
-        "intent (`goals.yaml`); these override a validated code default without touching code.",
+        "Override validated config defaults without editing code. Keep research intent and",
+        "persistent settings such as the Today order in `goals.yaml`.",
         "",
         "Precedence: **code default < `goals.yaml` < `data/calibration.json` < `ZS_*` env**.",
         "",
@@ -179,4 +190,28 @@ def render_overrides_doc() -> str:
     ]
     for ov in REGISTRY:
         lines.append(f"| `{ov.env}` | `{ov.path}` | {_type_label(ov.cast)} | {_fmt_default(ov.default)} |")
+    lines.extend([
+        "",
+        "## Today order (process setting)",
+        "",
+        "To keep an order across restarts, including `make iphone`, add this to your `goals.yaml`:",
+        "",
+        "```yaml",
+        "today:",
+        "  ranker: goal_lib_v1",
+        "```",
+        "",
+        "`ZS_TODAY_RANKER` overrides `today.ranker`. If neither is set, the default is",
+        "`goal_cos_v1`. Calibration does not set the ranker. Restart, then choose **New shortlist**",
+        "to replace a retained visit. To return to the default, unset the env var and remove",
+        "the YAML key or set it to `goal_cos_v1`.",
+        "",
+        "- `goal_cos_v1`: order by goal similarity within each reading-priority tier (default).",
+        "- `goal_lib_v1`: also consider similarity to saved Zotero papers using local MiniLM",
+        "  embeddings. When unavailable, Today keeps the goal-only order.",
+        "- `composite_v1`: use the older composite order.",
+        "- `interleave_v1`: compare the two goal-based orders on pending papers only. Reviewed",
+        "  papers still come first in the default order. No team is shown on the cards. Leave",
+        "  `ZS_TODAY_EXPOSURE_LOG` enabled (the default) to read the comparison later.",
+    ])
     return "\n".join(lines) + "\n"

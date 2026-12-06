@@ -55,7 +55,7 @@ from zotero_summarizer.services.triage.feeds._outcomes import (  # noqa: F401
     _compute_outcome_from_membership,
     _resolve_due_outcomes,
 )
-from zotero_summarizer.services.triage.feeds._tick import run_daemon_tick  # noqa: F401
+from zotero_summarizer.services.triage.feeds._tick import run_daemon_tick, run_today_post_stages  # noqa: F401
 from zotero_summarizer.services.triage.feeds._tick_phases import (  # noqa: F401
     _pick_unread_batch_round_robin,
 )

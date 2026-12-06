@@ -54,7 +54,7 @@ def test_any_incomplete_self_consistency_sample_cannot_certify_coverage(index):
 
 def test_empty_sample_list_is_not_an_assessed_rubric():
     with pytest.raises(ValueError, match="no samples"):
-        quality_eval._aggregate_rubric([], ["thesis"], BODY)
+        quality_eval._aggregate_rubric([], list(pc.spec_for("theory").items), BODY, cut=False)
 
 
 @pytest.mark.parametrize("verdict", ["yes", "na"])
@@ -64,8 +64,8 @@ def test_complete_explicit_verdicts_preserve_real_na_and_normalization(verdict):
     checks["irrelevant_extra_key"] = "ignored"
     result = evaluate(RubricClient([checks]), "position")
     assert result.coverage_applicable == (1 if verdict == "yes" else 0)
-    assert result.grade == ("A" if verdict == "yes" else "")
-    assert result.quality_band == ("highlight" if verdict == "yes" else "uncertain")
+    assert result.grade == ""
+    assert result.quality_band == "uncertain"
 
 
 def test_sparse_position_rubric_reaches_existing_unassessed_projection(monkeypatch):

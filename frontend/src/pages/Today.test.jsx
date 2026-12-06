@@ -75,7 +75,7 @@ it.each([
     await screen.findByText(warning);
     await waitFor(() => expect(screen.queryByRole('article')).toBeNull());
   }
-  expect(screen.queryByText(/Spot-check/)).toBeNull();
+  expect(screen.getByText('Spot-check (10 rejected papers)').closest('details').open).toBe(false);
   expect(daily.fetchDailySlate).toHaveBeenCalledTimes(1);
   if (button.startsWith('Add')) {
     expect(daily.addToLibrary).toHaveBeenCalledWith([5], '');
@@ -186,10 +186,12 @@ it('keeps polling a failed initial status read and recovers without starting tri
     await act(() => vi.advanceTimersByTimeAsync(50));
     expect(screen.getByRole('button', { name: 'Triage status unavailable' }).disabled).toBe(true);
 
-    daily.getTriageStatus.mockResolvedValue({ running: true, gate_onward: 337 });
+    daily.getTriageStatus.mockResolvedValue({
+      running: true, phase: 'scoring', phase_index: 2, phase_total: 4, scored: 40, queued: 120, elapsed_seconds: 65,
+    });
     await act(() => vi.advanceTimersByTimeAsync(3050));
     expect(daily.getTriageStatus.mock.calls.length).toBeGreaterThan(1);
-    expect(screen.getByRole('button', { name: 'Sorting the backlog… 337 kept' }).disabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'Sorting the backlog · step 2 of 4: scoring · 40 of 120 scored · 1:05' }).disabled).toBe(true);
     expect(screen.queryByRole('alert')).toBeNull();
     expect(daily.triggerTriageBacklog).not.toHaveBeenCalled();
   } finally {

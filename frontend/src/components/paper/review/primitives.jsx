@@ -36,10 +36,11 @@ export function SectionLabel({ children, level = 2, className = '' }) {
 // rotating chevron and an eyebrow-styled summary — replaces the four bespoke
 // <details> looks the review surfaces used to hand-roll (Jakob's Law: a
 // disclosure looks like a disclosure everywhere).
-export function Disclosure({ summary, children, defaultOpen = false, count = null, open, onToggle }) {
+export function Disclosure({ id, summary, children, defaultOpen = false, count = null, open, onToggle }) {
   const controlled = open !== undefined;
   return (
     <details
+      id={id}
       className="group"
       {...(controlled ? { open } : { open: defaultOpen ? true : undefined })}
       onToggle={onToggle ? (e) => onToggle(e.currentTarget.open) : undefined}

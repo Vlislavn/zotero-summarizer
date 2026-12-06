@@ -58,10 +58,10 @@ def test_migration_20_keeps_rows_and_is_idempotent(tmp_path):
     migrations.run_migrations(path, "triage", migrations.TRIAGE_MIGRATIONS[:19])
     with closing(repositories._connect_to(path)) as conn, conn:
         conn.execute("INSERT INTO review_feedback (item_key, reviewed_at, chips_json, note) VALUES ('K', 'T', '[\"too_long\"]', 'n')")
-    assert migrations.run_migrations(path, "triage", migrations.TRIAGE_MIGRATIONS) == 20
+    assert migrations.run_migrations(path, "triage", migrations.TRIAGE_MIGRATIONS) == len(migrations.TRIAGE_MIGRATIONS)
     first = _dump(path)
     assert first == [("K", "T", '["too_long"]', "n", "{}")]
-    assert migrations.run_migrations(path, "triage", migrations.TRIAGE_MIGRATIONS) == 20
+    assert migrations.run_migrations(path, "triage", migrations.TRIAGE_MIGRATIONS) == len(migrations.TRIAGE_MIGRATIONS)
     assert _dump(path) == first
     with closing(sqlite3.connect(path)) as conn:
         assert [r[1] for r in conn.execute("PRAGMA table_info(review_feedback)")].count("fields_json") == 1

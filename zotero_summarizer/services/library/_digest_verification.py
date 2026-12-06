@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StrictBool, StrictInt
@@ -43,10 +44,11 @@ class DigestSourceRejected(ValueError):
     """A well-formed generated digest failed original-source grounding."""
 
     def __init__(self, message: str, *, failure_kind: str, rejected_claims: list[str] | None = None,
-                 checks: '_Checks | None' = None):
+                 checks: '_Checks | None' = None, missing_literals: list[str] | None = None):
         super().__init__(message)
         self.failure_kind = failure_kind
         self.rejected_claims = tuple(rejected_claims or ())
+        self.missing_literals = tuple(missing_literals or ())
         self.checks = checks  # every verdict of the verifier run (None before it ran: numeric preflight)
 
 
@@ -107,7 +109,11 @@ _NUMBER_RE = re.compile(
     r"(?<![\d.%])(?:(?<!\w)[+-])?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:\s*(?:%|percent))?",
     re.IGNORECASE,
 )
-_CLAIM_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+")
+_CLAIM_SPLIT_RE = re.compile(
+    r"(?:\A(?:\d+|[A-Za-z]|[IVXLCDM]{2,}|[ivx]{2,})"
+    r"|\b(?:(?:[A-Za-z]\.)+[A-Za-z]|(?i:al|cf|dr|eq|etc|fig|mr|mrs|ms|no|pp|prof|ref|sec|st|vs)))\.\s+"
+    r"|(?P<boundary>(?<=[.!?;])\s+)"
+)
 
 
 def _claim_parts(path: str, value: Any) -> list[str]:
@@ -118,7 +124,15 @@ def _claim_parts(path: str, value: Any) -> list[str]:
     if isinstance(value, list):
         return [part for index, child in enumerate(value) for part in _claim_parts(f"{path}[{index}]", child)]
     rendered = str(value).strip()
-    return [f"{path}: {part}" for part in _CLAIM_SPLIT_RE.split(rendered) if part]
+    parts = []
+    start = 0
+    for match in _CLAIM_SPLIT_RE.finditer(rendered):
+        if match.lastgroup == "boundary":
+            parts.append(f"{path}: {rendered[start:match.start()]}")
+            start = match.end()
+    if start < len(rendered):
+        parts.append(f"{path}: {rendered[start:]}")
+    return parts
 
 
 def _claims(digest: PaperDigest) -> list[str]:
@@ -134,24 +148,36 @@ def _claims(digest: PaperDigest) -> list[str]:
     return out
 
 
-def _unsupported_literals(claims: list[str], paper_text: str) -> list[str]:
-    def numbers(text: str) -> set[str]:
-        return {
-            re.sub(r"\s*(?:%|percent)$", "", value.casefold()).replace(",", "").removeprefix("+")
-            for value in _NUMBER_RE.findall(text.replace('\N{MINUS SIGN}', '-'))
-        }
+def _number_matches(text: str) -> Iterator[re.Match[str]]:
+    # The one-character substitution keeps match offsets in the original text.
+    return _NUMBER_RE.finditer(text.replace('\N{MINUS SIGN}', '-'))
 
-    source_numbers = numbers(paper_text)
-    suspicious: list[str] = []
+
+def _normalized_number(value: str) -> str:
+    return re.sub(r"\s*(?:%|percent)$", "", value.casefold()).replace(",", "").removeprefix("+")
+
+
+def _numeric_rejections(claims: list[str], paper_text: str) -> tuple[list[str], list[str]]:
+    source_numbers = {_normalized_number(match.group()) for match in _number_matches(paper_text)}
+    rejected: list[str] = []
+    missing: list[str] = []
     for claim in claims:
         field, _, content = claim.partition(":")
-        literals = set() if field in {
+        if field in {
             "soundness", "novelty", "significance", "reproducibility", "clarity",
             "confidence", "estimated_read_minutes",
-        } else numbers(content)
-        if not literals.issubset(source_numbers):
-            suspicious.append(claim)
-    return suspicious
+        }:
+            continue
+        literals = [content[match.start():match.end()] for match in _number_matches(content)
+                    if _normalized_number(match.group()) not in source_numbers]
+        if literals:
+            rejected.append(claim)
+            missing.extend(literals)
+    return rejected, list(dict.fromkeys(missing))
+
+
+def _unsupported_literals(claims: list[str], paper_text: str) -> list[str]:
+    return _numeric_rejections(claims, paper_text)[0]
 
 
 def _keep_grounded_evidence(check: Any, passages: list[str], paper_text: str) -> None:
@@ -209,17 +235,21 @@ def verify_digest(
     scientific_claims: list[str] | None = None, only_claims: list[str] | None = None,
 ) -> _Checks:
     from zotero_summarizer.services.faithbench._corpus import chunk_text
-    from zotero_summarizer.services.library._review_attempt import observed_client, record
+    from zotero_summarizer.services.library._review_attempt import journal_rule, observed_client, record
+    from zotero_summarizer.services.library._review_journal import verified_claim_features
 
     claims = _claims(digest) if scientific_claims is None else scientific_claims
     if only_claims is not None:  # re-check just these base-digest claims (field repair), same base contract
         claims = only_claims
     if scientific_claims is not None and not claims:
         raise ValueError('Optional verification requires scientific claims')
-    unsupported = _unsupported_literals(claims, paper_text)
+    unsupported, missing_literals = _numeric_rejections(claims, paper_text)
     if unsupported:
+        journal_rule('verifier', lambda: {'status': 'rejected', 'reason': 'numeric_preflight',
+                                          'rejected_count': len(unsupported)})
         raise DigestSourceRejected(f"Digest contains source-absent literals: {unsupported[:3]}",
-                                   failure_kind="numeric_preflight", rejected_claims=unsupported)
+                                   failure_kind="numeric_preflight", rejected_claims=unsupported,
+                                   missing_literals=missing_literals)
     passages = chunk_text(paper_text)
     task = _TASK.format(
         claim_count=len(claims), claim_ids=f'0..{len(claims) - 1}' if claims else '(none)',
@@ -234,7 +264,8 @@ def verify_digest(
     for attempt in range(2):
         raw = None
         try:
-            raw = observed_client(llm, 'verifier').pydantic_prompt(prompt=prompt, pydantic_model=model)
+            raw = observed_client(llm, 'verifier', journal_template=(_PROMPT, _TASK, bool(attempt))).pydantic_prompt(
+                prompt=prompt, pydantic_model=model)
             if scientific_claims is not None and not isinstance(raw, _ScientificChecks):
                 raw = _ScientificChecks.model_validate(raw if isinstance(raw, dict) else extract_json_blob(to_text(raw)))
             parsed = _parse_checks(raw, len(claims), passages, paper_text)
@@ -242,11 +273,13 @@ def verify_digest(
         except ValueError as exc:
             facts, message = _invalid_observation(raw, len(claims), exc, attempt)
             record('verifier_validation', facts, kind='identity')
+            journal_rule('verifier', lambda: {**facts, 'status': 'rejected', 'reason': facts['reason_code']})
             if attempt:
                 raise DigestVerifierUnavailable(f"Digest verifier returned an invalid response twice: {message}") from exc
             prompt += (f"\nYour previous verification was invalid: {message}; "
                        f"expected {facts['expected_checks']}; returned {facts['returned_checks']}.\n" + task)
     failed = [claims[check.index] for check in parsed.checks if not check.supported]
+    journal_rule('verifier', lambda: verified_claim_features(claims, parsed, rejected=bool(failed)))
     if failed:
         raise DigestSourceRejected(f"Digest contains unsupported fields: {failed[:3]}",
                                    failure_kind="verifier_support_not_established", rejected_claims=failed,

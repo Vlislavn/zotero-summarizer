@@ -23,7 +23,7 @@ from typing import Any
 
 from zotero_summarizer.services._common import settings, state
 from zotero_summarizer.models.providers import resolve_stage
-from zotero_summarizer.services._io import now_iso_z
+from zotero_summarizer.services._io import now_iso_z, write_json_atomic
 from zotero_summarizer.services.library import _paper_body, _paper_read_pdf, _paper_section_summaries, _review_attempt, deep_review
 from zotero_summarizer.services.library.review_eligibility import same_pdf_entry
 from zotero_summarizer.services.library._review_identity import _source_sha
@@ -75,11 +75,7 @@ def _read(item_key: str, stamp: str) -> dict[str, Any] | None:
 
 
 def _write(item_key: str, stamp: str, summaries: dict[str, str], timing: dict[str, Any]) -> None:
-    path = _sidecar(item_key)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"stamp": stamp, "summaries": summaries, "timing": timing}), encoding="utf-8")
-    tmp.replace(path)
+    write_json_atomic(_sidecar(item_key), {"stamp": stamp, "summaries": summaries, "timing": timing})
 
 
 def _generate(item_key: str, entry: dict[str, Any], stamp: str) -> None:

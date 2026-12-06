@@ -124,7 +124,7 @@ def test_actual_review_correction_cache_internal_export_roundtrip(audit_env, mon
     assert fragment['original_span'] == {'start': 0, 'end': len(PAPER)}
     assert fragment['text'] == PAPER
     assert _review_cache._cache_path().read_bytes() == before and path.read_bytes() == source_before
-    assert sorted(p.name for p in audit_env.root.iterdir()) == ['deep_reviews.json', 'source.pdf']
+    assert sorted(p.name for p in audit_env.root.iterdir() if p.name != 'data') == ['deep_reviews.json', 'source.pdf']  # data/ holds the local model journal
 
 
 def test_map_fallback_is_retained_through_real_publication_and_export(audit_env):

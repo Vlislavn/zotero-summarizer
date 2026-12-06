@@ -8,6 +8,8 @@ is the thin orchestrator that sequences them.
 from __future__ import annotations
 
 import time
+from datetime import datetime, timezone
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -19,6 +21,7 @@ from zotero_summarizer.services.triage.feeds._common import (
     DaemonTickReport,
     TriagedCandidate,
     _load_config,
+    _shim_refusal_code,
     _tick_lock,
 )
 from zotero_summarizer.services.triage.feeds._gate import (
@@ -112,10 +115,10 @@ def _maybe_rescue_l1(
     if not gate_only:
         from zotero_summarizer.services.library import quality_gate
         try:
-            _g_enabled, _g_floor, _g_grades, _g_bands = quality_gate._gate_config()
-            if _g_enabled:
+            policy = quality_gate.gate_policy()
+            if policy.tick_enabled:
                 triaged_results, _n_rescued = recover_abstractless_l1_candidates(
-                    triaged_results, tick_id=tick_id, llm_floor=_g_floor,
+                    triaged_results, tick_id=tick_id, llm_floor=policy.llm_floor,
                 )
         except (ValueError, AttributeError, OSError) as exc:  # config/I/O only — bugs propagate
             LOGGER.warning("[%s] recover-abstract-l1 skipped: %s", tick_id, exc)
@@ -139,6 +142,20 @@ def _auto_prepare_today(tick_id: str) -> None:
             LOGGER.info("[%s] today preparation started (limit=%d)", tick_id, k)
     except Exception:
         LOGGER.exception("[%s] today preparation start failed", tick_id)
+
+
+_RENDER_RETRY_AFTER_SECONDS = 6 * 3600
+
+
+def _failed_recently(state: dict[str, Any] | None) -> bool:
+    """True when the stored brief build ended in an error less than six hours ago."""
+    if not state or state.get("status") != "error":
+        return False
+    try:
+        finished = datetime.fromisoformat(str(state.get("completed_at")).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return (datetime.now(timezone.utc) - finished).total_seconds() < _RENDER_RETRY_AFTER_SECONDS
 
 
 def _auto_render_slate(tick_id: str) -> None:
@@ -175,6 +192,8 @@ def _auto_render_slate(tick_id: str) -> None:
             state = paper_render._read_state(paper.stable_feed_key)
             if state is not None and state.get("status") == "completed":
                 continue  # already rendered — skip (self-heals a failed/missing one)
+            if _failed_recently(state):
+                continue  # a bot page or bad source stays bad for hours; do not re-acquire it every tick
             paper_render.start_build(paper.stable_feed_key, allow_acquire_missing=True)
             submitted += 1
         if submitted:
@@ -199,7 +218,7 @@ def _auto_generate_cards(tick_id: str) -> None:
 
 
 def _maybe_auto_quality_gate(tick_id: str, dry_run: bool) -> None:
-    """Hide bad-quality shown rows (precision mode); skipped in dry_run. See quality_gate."""
+    """Write auto-quality labels only in hide mode, never in dry runs."""
     if not dry_run:
         try:
             from zotero_summarizer.services.library import quality_gate
@@ -208,6 +227,18 @@ def _maybe_auto_quality_gate(tick_id: str, dry_run: bool) -> None:
                 LOGGER.info("[%s] auto quality-gate hid %d bad-quality row(s)", tick_id, hidden)
         except Exception:
             LOGGER.exception("[%s] auto quality-gate fire_full failed", tick_id)
+
+
+def run_today_post_stages(tick_id: str) -> None:
+    """Use the current Today pool, independent of the tick's fetched items."""
+    from zotero_summarizer.services._common import settings
+    from zotero_summarizer.services.triage import today_evidence
+
+    _auto_prepare_today(tick_id)
+    today_evidence.start(settings().triage_db_path)
+    _auto_render_slate(tick_id)
+    _auto_generate_cards(tick_id)
+    _maybe_auto_quality_gate(tick_id, dry_run=False)
 
 
 @_tick_lock()
@@ -221,12 +252,16 @@ def run_daemon_tick(
     review_mode: bool | None = None,
     gate_only: bool = False,
     triage_llm: Any | None = None,
+    refresh_app_rss: bool = True,
+    defer_today: bool = False,
+    on_pick: Callable[[int | None], None] | None = None,
 ) -> DaemonTickReport:
     """Score a feed pass; dry-run preserves decisions, read state and subscriptions.
 
     None means all unread; the CLI/daemon supply their configured finite batch.
     The service lock covers selection through persistence for every caller.
-    Gate-only defaults to review mode unless explicitly overridden.
+    Gate-only defaults to review mode unless explicitly overridden. A backlog
+    drain can reuse the refreshed pool and defer Today work until scoring ends.
     """
     if batch_size is not None and batch_size <= 0:
         raise ValueError("batch_size must be positive or None")
@@ -237,11 +272,11 @@ def run_daemon_tick(
     feeds_cfg = _load_config()["feeds"]
     flags = _resolve_tick_flags(feeds_cfg)
     reader, writer, zotero_reader = resolve_tick_adapters(reader, writer, tick_id=tick_id)
-    if not dry_run:
+    if not dry_run and refresh_app_rss:
         _maybe_refresh_app_rss(reader, feeds_cfg, tick_id)
     raw = pick_and_log(
         reader, batch_size=batch_size, feed_library_ids=feed_library_ids,
-        exclude_feed_names=flags.exclude_feed_names, tick_id=tick_id,
+        exclude_feed_names=flags.exclude_feed_names, tick_id=tick_id, on_pick=on_pick,
     )
     unprocessed, skipped, stale_to_mark = prepare_unprocessed(raw, tick_id=tick_id, dry_run=dry_run)
     unprocessed, processed_dupes = dedup_against_processed(
@@ -263,11 +298,14 @@ def run_daemon_tick(
     results = _TickResults(triaged=triaged, fast_rejected=fast_rejected, errors=errors,
                            gate_rejected=gate_rejected, library_skipped=library_dupes,
                            processed_dup_skipped=processed_dupes)
+    shim_codes = [code for _, error in errors if (code := _shim_refusal_code(error))]
     report = DaemonTickReport(
         tick_id=tick_id, fetched=len(raw), skipped_already_processed=skipped,
         skipped_processed_dedup=len(processed_dupes), skipped_library_dedup=len(library_dupes),
         triaged=len(triaged), fast_rejected=len(fast_rejected), gate_rejected=len(gate_rejected),
+        scored=len(triaged) + len(fast_rejected) + sum(pred is not None for _, pred in gate_rejected),
         errors=len(errors), fatal_llm_error=fatal, marked_read=0, outcomes_resolved=0,
+        shim_refusals=len(shim_codes), shim_refusal_code=next(iter(shim_codes), None),
     )
     if not dry_run:
         record_tick_decisions(results, tick_id=tick_id, review_mode=review_mode)
@@ -277,13 +315,12 @@ def run_daemon_tick(
             sync_zotero_read_state(zotero_reader=zotero_reader, writer=writer, tick_id=tick_id)
         if flags.outcome_check_per_tick > 0 and zotero_reader is not None:
             report.outcomes_resolved = _resolve_due_outcomes(reader=zotero_reader, limit=flags.outcome_check_per_tick)
+    if report.shim_refusal_code:
+        LOGGER.warning("[%s] shim unavailable: %s", tick_id, report.shim_refusal_code)
     # Only the explicit reviewed Add path may materialize a feed candidate.
     # Today preparation analyzes top feed papers in place, without Zotero writes.
-    if not dry_run:
-        _auto_prepare_today(tick_id)
-        _auto_render_slate(tick_id)
-        _auto_generate_cards(tick_id)
-        _maybe_auto_quality_gate(tick_id, dry_run=False)
+    if not dry_run and not defer_today:
+        run_today_post_stages(tick_id)
     report.elapsed_seconds = time.perf_counter() - started
     LOGGER.info("[%s] tick done: %s", tick_id, report.as_dict())
     return report

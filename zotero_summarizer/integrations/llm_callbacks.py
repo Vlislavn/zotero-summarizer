@@ -23,6 +23,26 @@ def observe_completions(consume):
         _OBSERVER.reset(token)
 
 
+def observe_native_completion(response: Any) -> None:
+    """Adapt Anthropic's terminal metadata to the same observation hook, without text."""
+    observer = _OBSERVER.get()
+    if observer is None:
+        return
+    from langchain_core.outputs import Generation
+
+    usage = getattr(response, 'usage', None)
+    observed = {name: getattr(usage, attr, None) for name, attr in (
+        ('prompt_tokens', 'input_tokens'), ('completion_tokens', 'output_tokens'),
+        ('cache_read_input_tokens', 'cache_read_input_tokens'),
+    )}
+    if type(observed['prompt_tokens']) is int:
+        observed['prompt_tokens'] += sum(getattr(usage, key, 0) or 0 for key in (
+            'cache_creation_input_tokens', 'cache_read_input_tokens'))
+    observer(LLMResult(generations=[[Generation(text='', generation_info={
+        'finish_reason': getattr(response, 'stop_reason', None)})]],
+        llm_output={'token_usage': observed, 'model_name': getattr(response, 'model', None)}))
+
+
 class LLMOutputTruncated(RuntimeError):
     """The provider explicitly reported an exhausted output budget."""
 

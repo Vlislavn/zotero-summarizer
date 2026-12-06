@@ -9,6 +9,7 @@ import ReadinessStrip from './ReadinessStrip.jsx';
 import { REVIEW_DEPTHS } from '../../utils/reviewDepth.js';
 import { CHECKLIST_ENGINES } from '../../utils/checklistEngine.js';
 import StepModelsTable from './StepModelsTable.jsx';
+import RoutingChangeNotice from './RoutingChangeNotice.jsx';
 import Button from '../ui/Button.jsx';
 import { WeeklyAnalysisRow } from '../FeedbackAnalysisCard.jsx';
 
@@ -44,6 +45,7 @@ export default function SettingsOverview() {
     <header className="space-y-2"><h1 ref={title} tabIndex={-1} className="font-display text-3xl font-light text-forest-800 focus:outline-none">Settings</h1>
       <p className="text-sm text-slate-600">Which model runs each step, plus your preferences.</p></header>
     <ReadinessStrip />
+    <RoutingChangeNotice />
     {query.isPending && <p role="status">Loading saved preferences…</p>}
     {query.isError && <section role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 space-y-3">
       <p>Saved configuration is unavailable. {humanizeError(query.error)}</p>

@@ -56,7 +56,7 @@ def with_db_path(db_path: Path) -> Iterator[None]:
 def _connect_to(db_path: Path) -> sqlite3.Connection:
     """Open a hardened connection to *db_path* (perms + busy_timeout + WAL).
 
-    The single opener for every triage-history DB connection; ``_get_conn``
+    For writes and reads that need normal connection setup. ``_get_conn``
     delegates here for the no-arg (context-var-resolved) path.
     """
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -73,6 +73,13 @@ def _connect_to(db_path: Path) -> sqlite3.Connection:
         if db_path not in _WAL_PATHS:
             conn.execute("PRAGMA journal_mode=WAL")
             _WAL_PATHS.add(db_path)
+    return conn
+
+
+def _connect_ro(db_path: Path, *, row_factory: type[sqlite3.Row] | None = sqlite3.Row) -> sqlite3.Connection:
+    """Open an existing triage DB without running write-side setup; caller closes it."""
+    conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
+    conn.row_factory = row_factory
     return conn
 
 

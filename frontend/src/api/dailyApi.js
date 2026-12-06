@@ -32,12 +32,31 @@ async function request(path, options = {}) {
  * (heuristic plain-language reason chips, [] when no signal cleared a
  * threshold).
  */
-export async function fetchDailySlate({ K = 5, lookback_hours = 168 } = {}) {
+export async function fetchDailySlate({ K = 5, lookback_hours = 168, older = false } = {}) {
   const qs = new URLSearchParams({
     K: String(K),
     lookback_hours: String(lookback_hours),
   });
+  if (older) qs.set('older', 'true');
   return request(`/daily?${qs.toString()}`);
+}
+
+/** Read today's separate, blind spot-check, without creating a Today visit. */
+export async function fetchDailyGateAudit(signal) {
+  return request('/daily/gate-audit', { signal });
+}
+
+/** Read cached evidence and pinned run counts without selecting or logging a slate. */
+export async function fetchDailyEvidence(keys, signal) {
+  const qs = new URLSearchParams({ keys: keys.join(',') });
+  const data = await request(`/daily/evidence?${qs}`, { signal });
+  const { evidence, evidence_run: run } = data ?? {};
+  if (!evidence || Array.isArray(evidence) || typeof evidence !== 'object' || typeof run?.enabled !== 'boolean'
+    || (typeof run.running !== 'boolean' && !Number.isInteger(run.running))
+    || ![run.done, run.total, run.unavailable].every(Number.isInteger)) {
+    throw new Error('Evidence status was incomplete.');
+  }
+  return data;
 }
 
 /** Read every retained row, including handled/missing members; never rerank. */
@@ -102,12 +121,12 @@ export async function postTodayEvents(slateId, events) {
  * A positive priority also tries the Zotero Add once per decision (not on a reasons-only re-submit).
  * Returns { id, item_key, reasons_saved, add_attempted, add_status, added_to_library, add_error, zotero_key }.
  */
-export async function submitDailyVerdict({ itemId, priority, chips = [] }) {
+export async function submitDailyVerdict({ itemId, priority, chips = [], surface }) {
   if (!Number.isInteger(itemId)) throw new Error('submitDailyVerdict: itemId must be an integer');
   if (!priority) throw new Error('submitDailyVerdict: priority is required');
   return request('/daily/verdict', {
     method: 'POST',
-    body: JSON.stringify({ item_id: itemId, user_priority: priority, reasons: chips.length ? chips : null }),
+    body: JSON.stringify({ item_id: itemId, user_priority: priority, reasons: chips.length ? chips : null, surface }),
   });
 }
 
@@ -128,6 +147,12 @@ export async function undoDailyVerdict(itemId) {
  */
 export async function triggerTriageBacklog() {
   return request('/daily/triage-backlog', { method: 'POST', body: '{}' });
+}
+
+export async function retryPreparation() {
+  const data = await request('/daily/retry-preparation', { method: 'POST' });
+  if (typeof data?.started !== 'boolean') throw new Error('Unconfirmed retry response.');
+  return data;
 }
 
 /**

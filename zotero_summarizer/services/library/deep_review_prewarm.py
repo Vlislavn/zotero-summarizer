@@ -1,11 +1,9 @@
 """Launch-time PREWARM of deep reviews for the top-scored unread picks.
 
-Deep review (``services.library.deep_review``) is on-demand: the user opens a paper
-and waits a few minutes while the local LLM produces the digest + quality verdict +
-goal board. The result is cached in ``deep_reviews.json``, so the SECOND open is
-instant — but the first always pays the full cost. This module closes that gap: on
-startup it background-computes the top-``prewarm_on_startup_k`` not-yet-cached reviews
-so the first open is instant too.
+Deep review (``services.library.deep_review``) produces the digest and quality
+verdict and caches them in ``deep_reviews.json``. To avoid waiting on the first
+open, startup can build the top-``prewarm_on_startup_k`` not-yet-cached reviews in
+the background. The goal board is built separately, on request.
 
 It is a thin ORCHESTRATOR over existing primitives — no new ranking, no new review
 engine: it reuses ``reading_queue.build_reading_queue`` for the ranked picks,
@@ -48,12 +46,12 @@ def _select_uncached_top(k: int) -> list[str]:
     that do NOT yet have a cached deep review — the only ones worth computing."""
     queue = reading_queue.build_reading_queue(limit=max(1, k))
     rows = (queue.get("items") or [])[:k]
+    from zotero_summarizer.services.library import _review_failures
+
     cached = deep_review.current_review_keys()  # stale contracts must be refreshed
-    return [
-        key
-        for row in rows
-        if (key := str(row.get("item_key") or "")) and key not in cached
-    ]
+    keys = [key for row in rows if (key := str(row.get("item_key") or "")) and key not in cached]
+    failed = _review_failures.active(set(keys))
+    return [key for key in keys if key not in failed]
 
 
 def _wait_for_gate_ready(config: Any, app_state: Any) -> None:
@@ -78,7 +76,7 @@ def _prewarm_worker(k: int, config: Any, app_state: Any) -> None:
         _wait_for_gate_ready(config, app_state)
         keys = _select_uncached_top(k)
         if not keys:
-            LOGGER.info("deep-review prewarm: top-%d already cached, nothing to do", k)
+            LOGGER.info("deep-review prewarm: no eligible uncached picks in top-%d", k)
             return
         LOGGER.info("deep-review prewarm: warming %d uncached pick(s): %s", len(keys), keys)
         deep_review.start(item_keys=keys, background=True)

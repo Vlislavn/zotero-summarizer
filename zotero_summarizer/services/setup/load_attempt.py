@@ -67,11 +67,6 @@ class SetupAttempt:
         """Freeze expected identity before construction; actual evidence comes from the client."""
         return self._bind_request(configuration, provider, model, "inference")
 
-    def bind_preparation(self, configuration, provider, model, *, operation):
-        if operation not in {"load", "unload"} or not provider.is_local or provider.type != "openai":
-            raise ValueError("Preparation requires an explicit native local load/unload")
-        return self._bind_request(configuration, provider, model, operation)
-
     def _bind_request(self, configuration, provider, model, operation):
         from zotero_summarizer.services.setup.doctor_requests import local_request_fence
 

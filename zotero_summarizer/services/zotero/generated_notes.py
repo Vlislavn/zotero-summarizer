@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import sqlite3
+import time
 
-from zotero_summarizer.api.errors import APIError
+from zotero_summarizer.api.errors import APIError, is_database_busy
 from zotero_summarizer.models import PaperDigest
 from zotero_summarizer.models.zotero_actions import (
     DigestNotePayload, GeneratedNoteProposal, ZoteroTargetIdentity, preview_hash,
@@ -14,6 +16,26 @@ from zotero_summarizer.services.zotero._notes import DIGEST_NOTE_MARKER, build_d
 from zotero_summarizer.storage import pending_actions
 
 LOGGER = logging.getLogger(__name__)
+
+
+class _ProposalDatabaseBusy(sqlite3.OperationalError):
+    """Transient lock from one of the two proposal database operations."""
+
+
+def try_stage_current_digest(item_key: str) -> None:
+    """Stage after publication; retry a lock once without failing the review."""
+    for retry in (False, True):
+        try:
+            stage_current_digest(item_key)
+            return
+        except _ProposalDatabaseBusy as exc:
+            if not retry:
+                LOGGER.warning("Generated note proposal item=%s: %s; retrying once",
+                               item_key, exc, exc_info=exc.__cause__)
+                time.sleep(0.25)
+            else:
+                LOGGER.warning("Generated note proposal item=%s: %s; still busy; proposal left unstaged",
+                               item_key, exc)
 
 
 def _conflict(message: str) -> APIError:
@@ -32,8 +54,12 @@ def _proposal(item_key: str, entry: dict, revision: str,
     )
 
 
-def stage_current_digest(item_key: str, digest: PaperDigest | None = None) -> int | None:
-    """Stage a published review against an existing writer; never construct one."""
+def stage_current_digest(item_key: str, digest: PaperDigest | None = None, *,
+                         replaces: tuple[dict, str] | None = None) -> int | None:
+    """Stage a published review against an existing writer; never construct one.
+
+    ``replaces`` limits staging to a still-pending proposal for that prior publication.
+    """
     from zotero_summarizer.services.library.review_detail import classify_item_key, SOURCE_LIBRARY
     from zotero_summarizer.services.zotero.zotero import get_zotero_writer_or_raise
 
@@ -57,8 +83,21 @@ def stage_current_digest(item_key: str, digest: PaperDigest | None = None) -> in
             LOGGER.warning("Generated note proposal unavailable item=%s diagnostic=zotero_unavailable",
                            item_key, extra={"diagnostic": "zotero_unavailable"})
             return None
-        target = writer.target_identity()
-        return pending_actions.stage(item_key, _proposal(item_key, entry, revision, target))
+        operation = "writer.target_identity"
+        try:
+            target = writer.target_identity()
+            proposal = _proposal(item_key, entry, revision, target)
+            if replaces is not None:
+                prior, prior_revision = replaces
+                replacement = _proposal(item_key, prior, prior_revision, target)
+            else:
+                replacement = None
+            operation = "pending_actions.stage"
+            return pending_actions.stage(item_key, proposal, replaces=replacement)
+        except sqlite3.OperationalError as exc:
+            if is_database_busy(exc):
+                raise _ProposalDatabaseBusy(f"{operation}: {exc}") from exc
+            raise
 
 
 def validate_generated_changes(rows: list[dict], target: ZoteroTargetIdentity,

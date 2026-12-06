@@ -317,6 +317,7 @@ def make_candidate(row: dict[str, Any]) -> dict[str, Any]:
         "feed_name": str(row.get("feed_name") or ""),
         "created_at": str(row.get("created_at") or ""),
         "abstract": row_abstract(row),
+        "doi": str(row.get("doi") or ""),
         "pub_year": row_pub_year(row),
         # Goal-text similarity (None = unavailable) + KNOWN-prestige evidence
         # ([0,1] citation percentile, None = no OpenAlex match) — the rank

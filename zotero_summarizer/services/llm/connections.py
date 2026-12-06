@@ -6,9 +6,9 @@ from zotero_summarizer.integrations import llm_models
 from zotero_summarizer.integrations.llm_transport import validate_base
 from zotero_summarizer.models import GoalsConfig
 from zotero_summarizer.models.connections import RegisterConnection, ConnectionSelection
-from zotero_summarizer.models.providers import ProviderConfig, STAGES
+from zotero_summarizer.models.providers import DefaultModelConfig, ProviderConfig, StageModelConfig, STAGES, resolve_stage
 from zotero_summarizer.services._common import settings, state
-from zotero_summarizer.services.llm import connection_state as store
+from zotero_summarizer.services.llm import connection_approval, connection_state as store
 from zotero_summarizer.services.llm.connection_impact import impact, crossed_stages, correct_stages
 from zotero_summarizer.services.llm.factory import resolve_api_key
 from zotero_summarizer.services.research_feed.profile import load_profile
@@ -108,10 +108,14 @@ def readback(operation_id: UUID):
         actual = next((p for p in persisted.llm_routing.providers if p.name == receipt['provider']['name']), None) if persisted else None
         provider_matches = actual is not None and actual.model_dump(mode='json') == receipt['provider']
         selection = receipt.get('selection')
+        saved_fallback = receipt.get('fallback')
+        actual_fallback = persisted.llm_routing.deep_review_fallback if persisted else None
         selection_matches = bool(provider_matches and selection and persisted and
                                  persisted.llm_routing.default.model_dump() == selection and
                                  all(getattr(persisted.llm_routing, stage).model_dump() == fields
-                                     for stage, fields in receipt.get('stages', {}).items()))
+                                     for stage, fields in receipt.get('stages', {}).items()) and
+                                 (saved_fallback is None or
+                                  (actual_fallback and actual_fallback.model_dump() == saved_fallback)))
         result = _view(receipt)
         result.update(provider_matches=provider_matches, selection_matches=selection_matches,
                       current_revision=store.revision())
@@ -204,10 +208,15 @@ def preview(command: ConnectionSelection):
         after = correct_stages(before, after, command.corrections)
         effects = impact(before, after, profile, provider, source=receipt.get('source'))
         effects.update(required_corrections=required, corrections=command.corrections, targets=command.targets)
+        fallback = None
+        if 'deep_review_fallback' in command.targets:
+            previous = before.llm_routing.deep_review_fallback if before else None
+            fallback = after.llm_routing.deep_review_fallback.model_dump()
+            effects['deep_review_fallback'] = {'before': previous.model_dump() if previous else None, 'after': fallback}
         ready = set(required) <= command.corrections.keys()
         token = store.digest([receipt['revision'], receipt['provider'], command.model, effects])
         receipt.update(preview=token, chosen_model=command.model, targets=command.targets,
-                       selection=after.llm_routing.default.model_dump(),
+                       selection=after.llm_routing.default.model_dump(), fallback=fallback,
                        stages={stage: getattr(after.llm_routing, stage).model_dump() for stage in STAGES},
                        corrections=command.corrections, ready_to_apply=ready)
         store.save(receipt)
@@ -228,3 +237,37 @@ def apply(command: ConnectionSelection):
         store.save(receipt)
         store.approve(receipt)
         return {**_view(receipt), 'config': state().app_state.config.model_dump(mode='json'), 'selection_matches': True}
+
+
+def _require_switchable(provider: ProviderConfig) -> None:
+    if not connection_approval.is_approved(provider):
+        raise APIError('fallback_approval_required', 'Approve the fallback server in Settings → AI models before switching.', status_code=409)
+    if not provider.is_local:
+        try:
+            resolve_api_key(provider)
+        except APIError as error:
+            if error.error != 'missing_api_key':
+                raise
+            raise APIError('fallback_credential_required', 'Save authorization for the fallback server before switching.', status_code=409) from None
+
+
+def switch_deep_review() -> dict:
+    """Swap complete pairs in one publication; do not start or cancel reviews."""
+    with store.editing(wait=_WAIT):
+        store.require_disk_current()
+        holder = state().app_state
+        routing = holder.config.llm_routing if holder else None
+        fallback = routing.deep_review_fallback if routing else None
+        if fallback is None:
+            raise APIError('fallback_not_set', 'Choose a deep review fallback in Settings before switching.', status_code=409)
+        provider = routing.provider_by_name(fallback.provider)
+        _require_switchable(provider)
+        current = resolve_stage(routing, 'deep_review')
+        prior = DefaultModelConfig(provider=current.provider.name, model=current.model)
+        config = holder.config.model_copy(deep=True)
+        config.llm_routing.deep_review = StageModelConfig(provider=fallback.provider, model=fallback.model)
+        config.llm_routing.deep_review_fallback = prior
+        store.require_disk_current()
+        store.publish(config)
+        return {'current': {**fallback.model_dump(), 'host': provider.host},
+                'fallback': {**prior.model_dump(), 'host': current.provider.host}}

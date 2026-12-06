@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from typing import Any
 
 from zotero_summarizer.services._io import now_iso_z
@@ -42,12 +43,18 @@ _LIBRARY_RESCORE_MIN_ITEMS = int(os.environ.get("ZS_AUTORESCORE_MIN_ITEMS", "10"
 _BATCH_SIZE = 100
 # Safety cap on total ticks so a runaway never loops forever.
 _MAX_TICKS = 1000
+_PHASES = ("fetching feeds", "scoring", "ranking Today", "finishing")
 
 _LOCK = threading.Lock()
 _STATE: dict[str, Any] = {
     "running": False,
     "started_at": None,
     "finished_at": None,
+    "_started_monotonic": None,
+    "elapsed_seconds": None,
+    "phase_index": None,
+    "queued": None,
+    "scored": 0,
     "fetched": 0,
     "triaged": 0,
     "gate_rejected": 0,
@@ -68,6 +75,12 @@ _STATE: dict[str, Any] = {
 def status() -> dict[str, Any]:
     with _LOCK:
         s = dict(_STATE)
+    started = s.pop("_started_monotonic")
+    if s["running"]:
+        s["elapsed_seconds"] = int(time.monotonic() - started)
+    index = s["phase_index"]
+    s["phase"] = _PHASES[index - 1] if index is not None else None
+    s["phase_total"] = len(_PHASES)
     # Derived gate-effectiveness (read-side, no extra accumulator state) so the
     # UI can show "the ML gate filtered X%" without computing ratios itself.
     onward = int(s["triaged"]) + int(s["fast_rejected"])   # items the gate let past
@@ -90,6 +103,8 @@ def _reset_and_claim() -> bool:
             return False
         _STATE.update(
             running=True, started_at=now_iso_z(), finished_at=None,
+            _started_monotonic=time.monotonic(), elapsed_seconds=0,
+            phase_index=1, queued=None, scored=0,
             fetched=0, triaged=0, gate_rejected=0, fast_rejected=0,
             errors=0, ticks=0, quality_reviewed=0,
             rescored=None, rescore_error=None, error=None, done=False,
@@ -97,8 +112,14 @@ def _reset_and_claim() -> bool:
         return True
 
 
+def _first_pick(queued: int | None) -> None:
+    with _LOCK:
+        _STATE.update(phase_index=2, queued=queued)
+
+
 def _accumulate(report: Any) -> None:
     with _LOCK:
+        _STATE["scored"] += report.scored
         _STATE["fetched"] += int(report.fetched)
         _STATE["triaged"] += int(report.triaged)
         _STATE["gate_rejected"] += int(report.gate_rejected)
@@ -111,6 +132,10 @@ def _finish(error: str | None, done: bool) -> None:
     with _LOCK:
         _STATE["running"] = False
         _STATE["finished_at"] = now_iso_z()
+        started = _STATE["_started_monotonic"]
+        if started is not None:
+            _STATE["elapsed_seconds"] = int(time.monotonic() - started)
+        _STATE["_started_monotonic"] = None
         _STATE["error"] = error
         _STATE["done"] = done
 
@@ -131,7 +156,9 @@ def _rescore_after_drain() -> None:
     """
     try:
         from zotero_summarizer.services.triage import rescore_slate
-        result = rescore_slate.rescore_slate()
+        with _LOCK:
+            added_rows = _STATE["triaged"] > 0
+        result = rescore_slate.rescore_slate(skip_if_current=not added_rows)
         with _LOCK:
             _STATE["rescored"] = int(result.get("rescored", 0))
         LOGGER.info("post-drain slate rescore: rescored=%d", int(result.get("rescored", 0)))
@@ -169,8 +196,8 @@ def _drain_worker() -> None:
     no caller to receive the exception, so it is recorded in the job status
     (``error``) for the UI rather than lost. A missing key / unreachable backlog
     provider (legacy path only) surfaces here as a job error — it never crashes
-    the app. Every other path lets errors surface via the per-tick ``errors``
-    counter.
+    the app. A shim refusal stops the drain with its code so it can be restarted
+    later. Other item failures still surface via the per-tick ``errors`` counter.
     """
     from zotero_summarizer.services.triage import feeds
     from zotero_summarizer.services._common import state
@@ -194,14 +221,15 @@ def _drain_worker() -> None:
             return
         triage_llm = None if gate_only else factory.resolve_stage_client(state(), "backlog")
         drained = False
-        for _ in range(_MAX_TICKS):
+        for tick in range(_MAX_TICKS):
             report = feeds.run_daemon_tick(
                 batch_size=_BATCH_SIZE,
                 review_mode=False,           # writes triaged_pending (slate needs it)
                 gate_only=gate_only,         # ML-only bulk: no per-item LLM
-                                              # papers into the Inbox — the user picks
-                                              # on Today. Only the daemon auto-selects.
                 triage_llm=triage_llm,
+                refresh_app_rss=tick == 0,
+                defer_today=True,
+                on_pick=_first_pick if tick == 0 else None,
             )
             _accumulate(report)
             if report.fatal_llm_error:
@@ -211,15 +239,24 @@ def _drain_worker() -> None:
                 # would re-fetch and spin to _MAX_TICKS.
                 _finish(error="fatal LLM error (endpoint/auth) — drain stopped", done=False)
                 return
+            if not gate_only and report.errors and report.shim_refusals > 0:
+                _finish(error=f"shim unavailable: {report.shim_refusal_code}", done=False)
+                return
             if int(report.fetched) == 0:
                 # No more unread items fetched → backlog drained.
                 drained = True
                 break
         # Re-score the slate so the freshly-drained rows rank consistently with
         # what was already there under the current gate — whether we fully
-        # drained or hit the safety cap, new rows were added either way. (Skipped
-        # on the fatal-LLM early return above, where the gate may be unusable.)
+        # drained or hit the safety cap, new rows were added either way. This
+        # post-pass is skipped on the fatal-LLM and shim-refusal early returns.
+        with _LOCK:
+            _STATE["phase_index"] = 3
+        # Today stages can still find work in the existing pool on a zero-unread run.
+        feeds.run_today_post_stages(f"post-drain:{report.tick_id}")
         _rescore_after_drain()
+        with _LOCK:
+            _STATE["phase_index"] = 4
         _rescore_library_if_many()  # also rescore the whole library when many were added
         if drained:
             _finish(error=None, done=True)

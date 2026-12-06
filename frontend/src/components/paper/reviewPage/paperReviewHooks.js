@@ -6,7 +6,7 @@ import usePaperReview from '../../../hooks/usePaperReview.js';
 import useKeyboardNav from '../../../hooks/useKeyboardNav.js';
 import { readStoredJson } from '../../../utils/safeStorage.js';
 import { setTodayReviewContext } from '../../../utils/todayEvents.js';
-import { TODAY_MEMBERS_QUERY, TODAY_VISIT_QUERY, finishTodayReviewAction, readTodayVisit, updateTodayVisit,
+import { TODAY_MEMBERS_QUERY, TODAY_VISIT_QUERY, finishTodayReviewAction, readTodayVisit,
   startTodayReviewAction, todayPaperUrl } from '../../../utils/todayVisit.js';
 
 // The run just ended but the detail refetch has not delivered the new review: the old, outdated
@@ -171,13 +171,10 @@ export function useReviewDetail(itemKey, { queryClient, fromToday, visitId, fenc
     onVerdictStarted: fromToday ? onVerdictStarted : undefined, onVerdictSettled });
 }
 
-// After a run: refetch the detail and drop the paper from the "Not reviewed yet" shelf of the saved visit.
-export function useReviewDone(itemKey, refreshDetail, queryClient) {
+// Keep the shelf row as visit provenance until the owner submits a verdict.
+export function useReviewDone(_itemKey, refreshDetail, queryClient) {
   return useCallback(() => {
     refreshDetail();
     queryClient.invalidateQueries({ queryKey: TODAY_MEMBERS_QUERY });
-    // A paper that now has a review leaves the "Not reviewed yet" shelf of the saved visit.
-    updateTodayVisit(queryClient, visit => visit?.unreviewed?.some(row => row.stable_feed_key === itemKey)
-      ? { ...visit, unreviewed: visit.unreviewed.filter(row => row.stable_feed_key !== itemKey) } : null);
-  }, [refreshDetail, queryClient, itemKey]);
+  }, [refreshDetail, queryClient]);
 }

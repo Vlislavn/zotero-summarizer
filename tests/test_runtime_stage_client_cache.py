@@ -31,12 +31,12 @@ def cached_runtime(monkeypatch):
 
     def stage(resolved):
         client = object()
-        builds.append((resolved, None, client))
+        builds.append((resolved, None, client, None))
         return client
 
-    def provider(profile, model, *, enable_thinking):
+    def provider(profile, model, *, enable_thinking, no_transport_retries=False):
         client = object()
-        builds.append(((profile, model), enable_thinking, client))
+        builds.append(((profile, model), enable_thinking, client, no_transport_retries))
         return client
 
     monkeypatch.setattr(factory, "build_client_for_stage", stage)
@@ -77,6 +77,11 @@ def test_clean_effective_routing_reuses_each_stage_and_thinking_variant(cached_r
     assert builds[6][0].provider.name == "hosted"
     assert builds[6][0].model == "review-model"
     assert [row[1] for row in builds[:3]] == [None, False, True]
+    assert [row[3] for row in builds] == [
+        None, True, False,   # feed
+        None, False, False,  # backlog
+        None, True, True,    # deep_review
+    ]
     assert "SYNTHETIC_KEY_NAME" not in repr(app._stage_clients)
     config.unrelated_display_setting = "not a model boundary"
     assert factory.resolve_stage_client(app, "feed") is clients[("feed", None)]

@@ -8,6 +8,7 @@ from zotero_summarizer.api.errors import APIError
 from zotero_summarizer.models import AppState, GoalsConfig
 from zotero_summarizer.services._common import settings, state
 from zotero_summarizer.services._io import write_json_atomic
+from zotero_summarizer.services.llm import routing_change
 from zotero_summarizer.services.config_io import read_config, write_user_config
 from zotero_summarizer.storage.configuration_lock import configuration_lock, file_revision
 
@@ -77,6 +78,7 @@ def publish(config: GoalsConfig):
     state().app_state = AppState(config=config)
     state().config_disk_revision = file_revision(settings().config_path)
     state().invalidate_stage_clients()
+    routing_change.check(config, 'settings-save')
 
 
 def receipt_path(operation_id):

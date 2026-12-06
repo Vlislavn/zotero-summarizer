@@ -18,6 +18,8 @@ from __future__ import annotations
 import logging
 import threading
 
+from zotero_summarizer.services.llm.probe_failure import is_transient_inference_failure
+
 LOGGER = logging.getLogger("zotero_summarizer.claim_checker")
 
 # MiniCheck variant -> the HF repo it downloads (for prefetch / offline reporting).
@@ -67,14 +69,17 @@ class ClaimChecker:
                 # './ckpts' default, which would violate the data/-only state rule.
                 self._scorer = MiniCheck(model_name=self.model_name, cache_dir=None)
                 LOGGER.info("MiniCheck ready: %s", self.model_name)
-            except Exception:  # model load/download boundary (mirrors reranker.py)
+            except Exception as exc:  # model load/download boundary (mirrors reranker.py)
+                if is_transient_inference_failure(exc):
+                    raise  # do not latch a transient download failure
                 LOGGER.exception("Failed to load MiniCheck %s; encoder claim-check off", self.model_name)
                 self._load_failed = True
 
     def score(self, claims: list[str], evidences: list[str]) -> list[float] | None:
         """Per-claim max support probability in [0, 1], aligned to ``claims``.
         ``evidences[i]`` is the document text retrieved for ``claims[i]``. Returns
-        ``None`` when the encoder is unavailable (the caller keeps the LLM verdict)."""
+        ``None`` when the encoder is unavailable; transient errors escape so the
+        advisory quality pass can retry them once."""
         if not claims or len(claims) != len(evidences):
             return None
         if self._scorer is None and not self._load_failed:
@@ -84,7 +89,9 @@ class ClaimChecker:
         try:
             with self._predict_lock:
                 _labels, probs, _, _ = self._scorer.score(docs=list(evidences), claims=list(claims))
-        except Exception:  # inference boundary: a shadow scorer must never break the eval
+        except Exception as exc:  # permanent inference failures stay unavailable
+            if is_transient_inference_failure(exc):
+                raise
             LOGGER.exception("MiniCheck scoring failed; skipping the encoder shadow this run")
             return None
         return [float(p) for p in probs]

@@ -108,7 +108,9 @@ def _renderable(char: str) -> str:
     Web text is full of characters the ``cjk`` font has no glyph for: NBSP and other space
     separators (drawn as a plain space), invisible format characters such as soft hyphen or
     zero-width space (nothing visible to keep), compatibility forms (ligatures, superscripts)
-    and the minus sign. Anything else that cannot be drawn still fails loudly.
+    and the minus sign. Emoji (category ``So`` plus variation selectors) are dropped: they
+    carry no paper content, and one of them used to fail the whole page. Anything else that
+    cannot be drawn still fails loudly.
     """
     category = unicodedata.category(char)
     if category == "Cf":
@@ -126,6 +128,8 @@ def _renderable(char: str) -> str:
         return compat
     if char in _ASCII_FALLBACKS:
         return _ASCII_FALLBACKS[char]
+    if category == "So" or 0xFE00 <= glyph <= 0xFE0F:  # emoji and their variation selectors
+        return ""
     raise ValueError(f"text contains a character unsupported by the built-in font: U+{glyph:04X}")
 
 
@@ -144,8 +148,12 @@ def _layout_lines(text: str, maximum_pages: int) -> list[str]:
                 raise ValueError("text contains an unsupported control character")
             for char in _renderable(source_char):
                 if len(current) >= _MAX_LINE_CHARS:
-                    _append_line(lines, "".join(current), maximum_lines)
-                    current = []
+                    line = "".join(current)
+                    # Keep whitespace in the PDF text round-trip; only split a word
+                    # if it cannot fit on a line of its own.
+                    split = (line.rfind(" ") + 1 or len(line)) if char != " " else len(line)
+                    _append_line(lines, line[:split], maximum_lines)
+                    current = list(line[split:])
                 current.append(char)
         _append_line(lines, "".join(current), maximum_lines)
 

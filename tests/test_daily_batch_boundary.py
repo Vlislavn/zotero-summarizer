@@ -1,4 +1,5 @@
 """Add/Trash resolve a unique, valid batch before any side effect."""
+import json
 import sqlite3
 from unittest.mock import Mock
 
@@ -7,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from zotero_summarizer.api.errors import APIError, install_error_handlers
-from zotero_summarizer.api.routes import daily
+from zotero_summarizer.api.routes import _daily_verdict, daily
 from zotero_summarizer.services.triage import daily_actions
 from zotero_summarizer.services.triage.feeds import _daily_materialize
 from zotero_summarizer.services.library import _review_cache, review_materialize
@@ -80,14 +81,32 @@ def test_daily_positive_verdict_cannot_hide_unreviewed_feed_paper(env, monkeypat
     pk = _record(db, 304)
     monkeypatch.setattr(daily, "_db_path", lambda: db)
     monkeypatch.setattr(_review_cache, "get_current_review", lambda _: None)
+    monkeypatch.setattr(_review_cache, "get_usable_review", lambda _: None)
+    add = Mock(side_effect=AssertionError("unreviewed verdict reached Add"))
+    monkeypatch.setattr(_daily_verdict, "_add_outcome", add)
+
     response = client.post("/api/daily/verdict", json={
-        "item_id": pk, "user_priority": "must_read", "comment": "premature",
+        "item_id": pk, "user_priority": "must_read", "comment": "decided before review",
     })
-    assert response.status_code == 409 and response.json()["error"] == "review_required"
-    assert not labels
+
+    assert response.status_code == 200, response.text
+    reply = response.json()
+    expected_add = {"add_attempted": False, "add_status": "review_required", "added_to_library": False,
+                    "add_error": None, "zotero_key": None}
+    assert {field: reply[field] for field in expected_add} == expected_add
+    add.assert_not_called()
+    assert labels == [(304, "must_read", "feed_user_label")]
     with sqlite3.connect(db) as conn:
-        assert conn.execute("SELECT decision FROM processed_feed_items WHERE id=?", (pk,)).fetchone()[0] == "triaged_pending"
-        assert conn.execute("SELECT COUNT(*) FROM label_verdicts").fetchone()[0] == 0
+        item = conn.execute(
+            "SELECT decision, final_outcome, zotero_sync_status, materialized_zotero_key "
+            "FROM processed_feed_items WHERE id=?", (pk,),
+        ).fetchone()
+        verdict, proposal = conn.execute(
+            "SELECT user_priority, proposal_json FROM label_verdicts WHERE item_key=?", (reply["item_key"],),
+        ).fetchone()
+    assert item == ("triaged_pending", "user_labeled", None, None)
+    assert verdict == "must_read"
+    assert json.loads(proposal)["review_ready"] is False
 
 
 def test_direct_http_add_cannot_bypass_review_gate(env, monkeypatch, client):

@@ -1,3 +1,4 @@
+import { request as requestJson } from './client.js';
 import { request } from './settingsApi.js';
 const BASE = '/api/llm/connections';
 const post = (path, body) => request(path, { method: 'POST', body: JSON.stringify(body) });
@@ -26,7 +27,8 @@ export async function previewConnection(command) {
   return requireReceipt(data?.revision === command.revision && typeof data.preview === 'string'
     && typeof data.ready_to_apply === 'boolean' && Array.isArray(data.impact?.stages)
     && data.impact.stages.length === 3 && new Set(data.impact.stages.map(row => row.stage)).size === 3
-    && data.impact.stages.every(row => ['feed', 'backlog', 'deep_review'].includes(row.stage) && row.after_explicit && typeof row.after?.model === 'string'), data);
+    && data.impact.stages.every(row => ['feed', 'backlog', 'deep_review'].includes(row.stage) && row.after_explicit && typeof row.after?.model === 'string')
+    && (!command.targets?.includes('deep_review_fallback') || validFallbackEffect(data.impact.deep_review_fallback, command.model)), data);
 }
 export async function applyConnection(command, expectedImpact = {}) {
   const data = await post(`${BASE}/apply`, command);
@@ -42,6 +44,23 @@ export async function readConnection(id) {
   return requireReceipt(data?.operation_id === id && typeof data.provider_matches === 'boolean'
     && typeof data.selection_matches === 'boolean', data);
 }
+function isModelPair(pair) {
+  return typeof pair?.provider === 'string' && typeof pair.model === 'string';
+}
+
+function validFallbackEffect(effect, model) {
+  return isModelPair(effect?.after) && effect.after.model === model && (effect.before === null || isModelPair(effect.before));
+}
+
+export async function switchDeepReview() {
+  const data = await requestJson('/api/llm/deep-review/switch', { method: 'POST' }).catch(error => {
+    if (error.status === 409 && typeof error.body?._raw === 'string') error.message = error.body._raw;
+    throw error;
+  });
+  const isRoute = route => isModelPair(route) && (route.host === null || typeof route.host === 'string');
+  return requireReceipt(isRoute(data?.current) && (data.fallback === null || isRoute(data.fallback)), data);
+}
+
 function validTaskResults(data, stages) {
   if (!Array.isArray(data.stages)) return data.status === 'fail' && data.stages == null;
   return data.stages.length === stages.length && new Set(data.stages.map(row => row.stage)).size === stages.length

@@ -76,6 +76,9 @@ class SlatePaper:
     # Analyzed policy only: ``{status, reason}`` of the joined review (outdated-but-same-PDF
     # stays on Today, badged); ``None`` for legacy slates.
     review_freshness: dict[str, Any] | None = None
+    # Position and age at selection, not recomputed on reveal.
+    pool_position: int | None = None
+    age_days: int | None = None
 
 
 @dataclass(frozen=True)
@@ -106,8 +109,12 @@ class DailySlate:
     weak_slate: bool = False
     # Assembly supplies its actually resolved mode, including for an empty slate.
     selection_policy: str = "not_observed"
-    # Analyzed policy: top-ranked pool papers with no review at all (``role="unreviewed"``).
+    # Analyzed policy: browseable outside the active K status/bulk members.
     unreviewed: list[SlatePaper] = field(default_factory=list)
+    overflow: list[SlatePaper] = field(default_factory=list)
+    funnel: dict[str, int] = field(default_factory=dict)
+    # Server-only attribution, removed from the API payload before returning it.
+    exposure_teams: dict[int, str] | None = field(default=None, repr=False)
 
 
 __all__ = ["SlatePaper", "DailySlate"]

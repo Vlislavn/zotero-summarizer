@@ -67,9 +67,18 @@ def record(conn, change_id: int, event: dict, *, status: str | None = None,
         (json.dumps(events, ensure_ascii=False), status, backup_path, error, status, change_id))
 
 
-def stage(item_title: str, proposal: GeneratedNoteProposal) -> int:
+def stage(item_title: str, proposal: GeneratedNoteProposal, *, replaces: GeneratedNoteProposal | None = None) -> int | None:
+    """Optionally replace only the exact, still-pending preview, in one transaction."""
     serialized = proposal.model_dump_json()
     with locked_queue() as conn:
+        prior = None
+        if replaces is not None:
+            if replaces.item_key != proposal.item_key or replaces.target != proposal.target:
+                raise ValueError("Generated replacement must keep its item and native target")
+            prior = conn.execute("SELECT id FROM pending_changes WHERE proposal_json=? AND status='pending' LIMIT 1",
+                                 (replaces.model_dump_json(),)).fetchone()
+            if prior is None:
+                return None
         existing = conn.execute(
             "SELECT id FROM pending_changes WHERE proposal_json=? LIMIT 1", (serialized,),
         ).fetchone()
@@ -82,6 +91,9 @@ def stage(item_title: str, proposal: GeneratedNoteProposal) -> int:
         change_id = int(cursor.lastrowid)
         record(conn, change_id, {"event": "staged", "actor": "system", "source": proposal.source,
                                  "preview_sha256": proposal.preview_sha256})
+        if prior is not None:
+            record(conn, prior["id"], {"event": "superseded", "actor": "system", "source": proposal.source,
+                                       "replacement_id": change_id}, status="superseded")
         return change_id
 
 

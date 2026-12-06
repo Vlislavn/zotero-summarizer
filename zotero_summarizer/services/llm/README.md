@@ -10,7 +10,8 @@ callers keep their defaults. No locality flag certifies model or hardware safety
 
 `goals.yaml:llm_routing` resolves each stage to a provider/model;
 `factory.resolve_stage_client(runtime_state, stage, ...)` lazily builds clients
-using the cache, lock and invalidation generation held by `RuntimeState`.
+using the cache, lock and invalidation generation held by `RuntimeState`. OpenAI-compatible
+deep-review and feed/no-thinking clients (used by map-reduce) disable SDK transport retries.
 
 ```text
 llm_routing → resolve_stage → ResolvedStage → factory → LLMClient
@@ -23,6 +24,12 @@ receipts use their own request slice, not a completed sibling. Native success is
 not hardware admission. Local UNKNOWN still refuses before construction (except the memory-checked probe above), ordinary
 hosted diagnostics keep independent-model continuation, and client close is cleanup
 rather than finality. Safety receipts stay in the existing selected Doctor file.
+The factory tags the text adapters with route/model/local metadata for the
+[model journal](../../model_journal.md), never endpoint or credentials.
+`probe_failure.is_transient_inference_failure` reuses typed observations for
+rate limits, timeouts, transport and selected server errors. Callers own retry
+policy; this classifier does not retry anything.
+
 Explicit `request_timeout_seconds` lets an owned full-review caller select a finite
 request deadline, capped by `Settings.summary_timeout_seconds`. Omitted verification
 deadlines keep the tiny-probe cap. Invalid/nonfinite budgets refuse before credentials;
@@ -42,6 +49,12 @@ Missing/rejected Telegram routes retain a reason/detail without blocking an
 unrelated default change or weakening no-fallback. Crossed partial pairs require explicit prior-pair,
 or new-default corrections (or cancel), never unverified mixed-pair retention, plus a refreshed preview;
 readback compares the intended explicit stage fields too. No silent pin/reset occurs. No old provider or stage option is changed/deleted.
+`deep_review_fallback` can be assigned and read back through the same flow as a
+separate target, not a stage or an active consumer. The explicit switch promotes
+that complete pair and saves the outgoing effective pair in one publication. The
+incoming provider must pass the shared approval and credential checks, including
+on switch-back. Existing reviews keep their client; future calls resolve the new
+route. There is no automatic failover, inference, or credential write on switch.
 `connection_state.py` stores only task receipts below `Settings.data_dir`, not a
 second provider/client registry. Intent precedes config publication so readback can
 compare the exact provider/default from disk after a lost acknowledgement. A failed
@@ -144,6 +157,13 @@ Viewing, registration, listing, impact and selection saving never invoke a probe
   No unsupported parameter is injected and generator configuration is unchanged.
   Declared `structured_output` applies schema constraints to every Pydantic call
   through the shared adapter, including CLI calls and verifier/correction passes.
+  Known issue on Ollama's OpenAI-compatible endpoint: ChatOpenAI sends the
+  configured `max_tokens` as `max_completion_tokens`, which the measured Ollama
+  backend ignores. A local `qwen3:8b` probe at 60 returned a full reply through
+  `build_llm`; raw requests yielded 1,492 tokens with `max_completion_tokens: 60`
+  versus 60 tokens and `finish_reason: length` with `max_tokens: 60`. The app
+  does not add the Ollama-specific field: enforcing it can cut off replies that
+  would otherwise pass verification.
 - `concurrency.py` holds the LLM fan-out widths (`effective_llm_concurrency`, `deep_review_fleet_concurrency`,
   `deep_review_sub_concurrency`): local provider → serial, remote → its caps; shared by the daemon,
   deep-review job and `verify-deep-review` CLI.
@@ -242,3 +262,19 @@ the key is never returned or logged; Local sends no key. No target → callers u
 Provider/connection services load and write goals.yaml through `services/config_io` (`read_config`, `write_user_config`, `write_config_atomic`).
 
 File, JSON-write and timestamp helpers (`atomic_write`, `write_json_atomic`, `now_iso_z`, `connect_sqlite_ro`, …) come from `services/_io`, not `_common`.
+
+## Route-change record
+
+`routing_change.check(config, source)` runs at startup (`startup-config-diff`, in
+`lifecycle.startup`) and on every config publication (`settings-save`, in
+`connection_state.publish`, which also covers connection apply and the deep-review switch).
+It compares the resolved `deep_review` route (provider · model · tier, where tier is the
+provider's `lean_deep_review` flag, effective window and whole-body mode) with the last
+valid row of `Settings.routing_change_log_path`. Bad rows are skipped; the log and its
+immediate containing directory may not be symlinks.
+Each `data/routing-changes.jsonl` row contains `at`, `old`, `new` and `source`. A difference
+appends a line and logs one INFO line `old -> new` with its consequence (lean tier uses the
+effective cap after prompt and output reserves; bodies above that cap are partial). The first run records a silent
+`baseline`, so a route that changed before the log existed is not reported. `notice()`
+returns the plain-English sentence for the newest change younger than 3 days
+(`GET /api/llm/routing-change`; Today and Settings banners). It never raises into startup or a save.

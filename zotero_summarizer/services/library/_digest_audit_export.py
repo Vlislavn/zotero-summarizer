@@ -163,7 +163,7 @@ def retained_audit_status(entry: dict, *, current_identity: dict | None = None,
                           older_rules_ok: bool = False) -> tuple[str, str]:
     """``older_rules_ok``: skip ONLY the extraction/verifier-contract hash match (every
     other binding, incl. source bytes, must still hold) — for showing quotes as 'checked
-    under older rules'."""
+    under older rules'. A receipt incompatible with current validation stays stale."""
     if entry.get('digest') is not None and not isinstance(entry['digest'], dict):
         raise ValueError('Invalid cached digest')
     audit = entry.get('verification_audit')
@@ -184,7 +184,12 @@ def retained_audit_status(entry: dict, *, current_identity: dict | None = None,
             return 'stale', 'audit_contract_changed'
         if reading_policy_inputs_hash(entry) != identity['reading_policy_inputs_sha256']:
             return 'stale', 'reading_policy_inputs_changed'
-        _validate_audit(entry, audit)
+        try:
+            _validate_audit(entry, audit)
+        except (KeyError, ValueError):
+            if not current:  # Older claim indices may not match the current splitter.
+                return 'stale', 'audit_contract_changed'
+            raise
         if any(not claim['matches_cached_field'] for claim in audit['claims']):
             return 'stale', 'post_verification_claim_changed'
         review = entry['review_identity']

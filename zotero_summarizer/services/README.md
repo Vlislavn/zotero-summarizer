@@ -1,11 +1,18 @@
 # services — business logic, grouped by domain
 
+The validated [environment override registry](../../docs/overrides.md) includes
+string choices such as `ZS_QUALITY_GATE_MODE` and `ZS_TODAY_RANKER`. The config
+schema, not the registry's string caster, validates the choices. Startup pins
+the effective Today ranker on `RuntimeState`.
+
 `_adapters.build_llm(..., local_only=True)` admits literal loopback before loading
 OnPrem, rechecks every sent HTTP URL, and reuses the existing owned no-proxy/
 no-redirect transport with retries/cache disabled. This ordinary privacy option is
 separate from Setup verification/load admission and rejects their combination;
 existing callers are unchanged. Declared no-auth requires the factory's explicit
-request timeout, not a new fallback literal. Sync OpenAI response-wrapper control
+request timeout, not a new fallback literal. `no_transport_retries=True` disables
+OpenAI SDK retries at construction and carries the policy to the larger-output sibling.
+Sync OpenAI response-wrapper control
 is reconstructed from the OnPrem owner after header scrubbing, never inherited
 from ambient headers. Caller close owns the transport. It neither loads
 weights directly nor certifies an inference runtime/hardware envelope.
@@ -49,6 +56,8 @@ rescoring, including the deferred post-corpus path, without disabling the cached
 gate or explicit training/rescore commands. Missing/incompatible required cached
 artifacts refuse startup in this mode. The default preserves ordinary launches;
 corpus import, RSS, job recovery and review prewarm keep their separate controls.
+When Today preparation is enabled at startup, it runs before both library prewarms;
+otherwise the prewarms keep their immediate startup schedule.
 
 `lifecycle.startup(background=False)` initializes dry-run clients/caches but
 does not resume persisted jobs, refresh RSS, train/rescore the gate, import the
@@ -162,15 +171,15 @@ Emitted by the shared `golden.label_verdicts` command used by every deliberate l
 the legacy verdict feedback paths, and the outcome daemon — `results` also calls it. The JSONL
 append still follows the current-label commit, not a transactional outbox; failure
 does not roll back that prior durable decision),
-`config` (GET/PUT `/api/config`; PUT persists via `config_io.write_user_config` — only
-the `USER_OWNED_KEYS` (intent + LLM connection + university access), so `goals.yaml`
-stays intent-only; re-applies `ZS_*` env before the hot-swap; invalidates stage
+`config` (GET/PUT `/api/config`; PUT persists user-owned keys and selected
+operational fields via `config_io.write_user_config`, preserving the existing
+hand-authored `today` section; re-applies `ZS_*` env before the hot-swap; invalidates stage
 clients; does not validate provider availability; an edit to `research_goals` schedules a
 background Today-slate rescore so persisted per-item `goal_sims` — the slate's
 rank-blend input — don't go stale against the new goals),
-`config_io` (goals.yaml `read_config`/`write_user_config`/`write_config_atomic`/`derive_num_ctx`, import-light so low-level services can use it; `read_config` layers `config_overrides`),
-`config_overrides` (the auto-derived `ZS_*` env override registry for every
-system-owned knob — `apply_env_overrides` re-validates, `render_overrides_doc`
+`config_io` (goals.yaml `read_config`/`write_user_config`/`write_config_atomic`/`derive_num_ctx`, import-light so low-level services can use it; `read_config` layers `config_overrides` and skips local `num_ctx` derivation when the provider declares an explicit whole-body review window),
+`config_overrides` (auto-derived `ZS_*` env override registry for system-owned
+knobs — `apply_env_overrides` re-validates, `render_overrides_doc`
 generates `docs/overrides.md`; precedence: code default < `goals.yaml` < `ZS_*` env;
 `read_config` additionally forces `prestige.enabled` off under `ZS_OFFLINE` so the
 now-default-on OpenAlex prestige never hits the network air-gapped),

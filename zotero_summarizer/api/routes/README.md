@@ -7,24 +7,43 @@ existing authenticated API boundary; browser snapshots never authorize mutations
 Current note-delivery metadata excludes private note bodies. Existing daily slate
 and action endpoints retain their shared contracts.
 
-`GET /api/daily` also returns `unreviewed` (the Today shelf, slimmed in `daily._shelf_payload`).
+`GET /api/daily` keeps `K=5..20` active `papers` and returns the remainder in
+`overflow` (analyzed) and `unreviewed` (pending), both full `SlatePaper`s. Pending
+previews share the generation boundary and carry cache-only TL;DR bullets. `funnel`
+counts today's persisted feed decisions, the ranked window and its exclusions, and
+older unhandled rows. `older=true` reads the backlog outside the same window, without
+exploration. The browser reveals the frozen order in pages; it does not rerank per page.
+A default-window K=15 recent response also remembers its first 15 keys in this
+process for future preparation runs; the GET does not start reviews.
 
 `POST /api/daily/events` (`_daily_events`) appends browser Today events (shown, dwell,
 review/link opens) through `services/triage/today_exposure`; the request model is the
 whole validation (enums, ids, ≤50 events, bounded durations). `GET /api/daily` also
-returns the logged `slate_id` (each GET is one logged visit, by design); saving a review note logs its length, not its text.
+returns the logged `slate_id` (each GET is one logged visit, by design). The server
+uses that ID to seed the opt-in pending-card draft; team attribution stays in the
+exposure log, never the API response. Saving a review note logs its length, not its text.
+
+`GET /api/daily/gate-audit` freezes and returns the local day's separate blind
+spot-check (paper metadata and saved ratings; no scores, bands or weights).
+`POST /api/daily/verdict` with `surface: "gate_audit"` records the first rating
+for a current draw only (409 for a stale or no-longer-eligible paper), as a user
+label without Add, feed-state writes or Today exposure. The read-only
+`GET /api/daily/gate-audit/summary` returns aggregate strata and the A1 stopping
+rule; its recall field is a labelled-kept proxy, not measured true recall.
 
 `POST /api/daily/verdict` and `POST /api/daily/verdict/undo` (`_daily_verdict`) record /
 retract ONE card's decision (must/should/could/dont_read) plus optional canonical reason
 chips (#37). The chip ids are validated against a fixed allowlist and stored as
 `{chips[], surface, v}` in `label_verdicts.reasons_json`; omitted/empty chips → `reasons_json`
 NULL (a decision with no reason), and a fresh verdict without chips re-clears it. Reasons
-are per item — never set in a batch. Positive priorities still pass the shipped
-`require_review` gate (a write to the owner's Zotero), so the UI offers "Generate a review
-first" rather than writing an unreviewed paper. Undo also releases the card's parked Zotero Add
+are per item — never set in a batch. Must/should/could save even without a usable
+review (Q-21). If the paper is not already in Zotero, an unready review skips Add without
+queuing it (`add_attempted: false`, `add_status: review_required`, `added_to_library: false`,
+`add_error: null`, `zotero_key: null`). The label's `proposal_json` records `review_ready: false`.
+Undo also releases the card's parked Zotero Add
 (`verdict_effects.release_pending_feed_add`; reply `released_pending_add`), so the card is undecided again and a later
 "Apply approved" cannot write the item without its label.<br>
-A positive pill also takes the paper-page Add (#207): after the label is committed it calls
+A positive pill for a review-ready or already materialized paper takes the paper-page Add (#207): after the label is committed it calls
 `verdict_effects.add_feed_verdict_to_library` once (idempotent through the materialized/reserved key; backup-first and the
 connector guard stay inside `materialize_feed_verdict`; a refused write parks the Add). Reply adds `add_attempted`,
 `add_status` (`added` / `zotero_pending` / `zotero_unavailable` / `already_in_library` / `error` / `unchanged` for a
@@ -46,9 +65,18 @@ and metadata-only attempt diagnostics without exposing sensitive capture through
 `GET /api/daily` runs its slate, preparation status and awaiting count in one
 `runtime.request_memo` scope (currentness and pool computed once). It serves the analyzed policy (`selection_policy="analyzed-today-v1"`):
 only papers whose current review passes `daily_select._recommendation`, each with a
-`recommendation` (`eligible`, `reason`, `priority`, `consumption`), plus a top-level
-`preparation` status (`running`, `ready`, `left`) from `today_preparation`. The interleave
-experiment, reachable only from this GET, no longer collects. `/api/daily/members`
+`recommendation` (`eligible`, `reason`, `priority`, `consumption`, optional
+`quality_flag: {grade, band}` in mark mode), plus a top-level
+`preparation` status (`running`, `ready`, `left`, `failed`, `reason`, `provider`, `progress`)
+from `today_preparation`. `GET /api/daily/triage-status` also includes the process-local
+`preparation` summary (same fields except `ready` and `left`) without selecting a
+slate. `progress` is null when no paper is active; otherwise it carries `index`
+(one-based), `total`, optional step label `step`, nullable `title`, ISO `started_at`,
+and nullable `avg_seconds` for completed attempts in this run. The provider projection carries stage, model, host and
+`fallback` (model and host only, or null). `POST /api/daily/retry-preparation`
+returns `{started}` for a bounded retry of previously failed papers in this
+process; busy, disabled, or no recorded failures returns false.
+The interleave experiment, reachable only from the slate GET, no longer collects. `/api/daily/members`
 facts carry the same current `recommendation`; membership and Add readiness are unchanged.
 
 `GET /api/daily` adds the resolved `selection_policy` (also for empty slates)
@@ -65,9 +93,12 @@ reviews return HTTP 409 `review_required`; negative verdicts remain immediate.
 `library_sheet`, `library_split`, `library_key`, `library_bulk`, `library_verdicts`;
 any other value → 422); it is recorded on the label transition and in the
 proposal snapshot, so Library paths can be told apart.
-Both `/api/daily/verdict` and `/api/golden/verdict` gate a new positive feed
-label before it can hide a paper from Today. Today Add reports the same code
-per blocked item while processing eligible batch members. The server, not the frontend badge, enforces this invariant.
+The existing triage-status preparation payload includes `review_failures`, a feed-key
+map of short reasons for active source-rejection cooldowns. It omits rejected text
+and is not an admission check for the paper-page Generate action.
+
+Today bulk Add reports `review_required` per blocked item while processing eligible
+batch members. The server, not the frontend badge, enforces the review gate on Add.
 Replacing a hosted credential through `/api/setup/ai-credential` invalidates
 prior Doctor inference success without returning the key to the browser.
 `POST /api/setup/doctor/cancel` requires the current `run_id`; stale IDs return
@@ -96,7 +127,11 @@ PUT must return it (428 missing, 409 changed), including legacy full-config clie
 The legacy Setup credential PUT accepts an optional expected revision and returns
 a lock-bound post-write revision for its own draft; it cannot bypass shared-slot
 preview. Task IDs/credential slots are not operator-entered names. Uncertain acknowledgements
-never authorize automatic mutation replay. See `services/llm/README.md` for limits.
+never authorize automatic mutation replay. `POST /api/llm/deep-review/switch`
+explicitly swaps the active and saved fallback pairs and returns `current` and
+`fallback` with provider, model and configured hostname only. Missing fallback,
+incoming approval/authorization, or a stale on-disk config returns plain-text 409.
+See `services/llm/README.md` for limits.
 
 One module per resource. Each registers its paths on a router; `__init__.py`
 collects them via `include_routes(app)`. Handlers parse/validate and delegate
@@ -113,8 +148,9 @@ __init__.include_routes(app)
 | file | endpoints (prefix) |
 |---|---|
 | `_library_question_models.py` | request models for `library.py`'s `ask` and `questions` routes |
-| `daily.py` | `/api/daily*` — the Today slate (cards ordered by the shared relevance×goal×prestige blend; payload: `papers` incl. per-card `goal_sim`, `pool_size`, `low_relevance_hidden`/`weak_slate` weak-week banner signals — the model role hides dont_read-band picks, no more `capped_at` — the pool is no longer truncated before role allocation), add-to-library (optional `target_collection_key` from the collection picker; None → Inbox)/trash, backlog drain (uses the configured `backlog` stage provider; the default gate-only drain now FAIL-FASTs via `readiness.require("classifier_gate")` → `503` with the real reason instead of a doomed background spin), `rescore-slate` (re-score the current slate in place with the live gate after a model upgrade). The keep/trash actions retain their `human_feedback` event; deliberate label writes additionally flow through `golden.label_verdicts` so an actual prior→new label transition is preserved. The per-card `verdict`/`verdict/undo` endpoints live in `_daily_verdict` (above). The Today pipeline-funnel payload is gone with its route |
-| `llm.py` | `POST /api/admin/llm-check` — manual operational probe of each pipeline stage's provider (returns per-stage operational\|fail); `GET /api/admin/llm-reachability` — cheap proactive reachability of each stage (`GET /models`, no tokens; returns per-stage `reachable` + `base_url`), polled by the deep-review surface to warn before a run; `GET /api/llm/checklist-engine` (is a cloud key saved) and `POST /api/llm/checklist-engine/test` (Settings → Checklist engine: saves a given cloud key to the OS keyring, never echoed, then asks the chosen engine one tiny question); `GET /api/llm/step-history` — median time and last success per step from existing run logs (Settings models table); `POST /api/admin/llm-models` — list a provider's available model ids for the Settings model-picker. Remote secret discovery requires a built-in preset or a current exact connection-task approval; saved membership alone and arbitrary draft bodies are insufficient. Local legacy listing never receives a stored secret; explicit none never resolves one |
+| `daily.py` | `/api/daily*` — the Today slate (cards ordered by the shared relevance×goal×prestige blend; payload: `papers` incl. per-card `goal_sim`, `pool_size`, `low_relevance_hidden`/`weak_slate` weak-week banner signals — the model role hides dont_read-band picks, no more `capped_at` — the pool is no longer truncated before role allocation), add-to-library (optional `target_collection_key` from the collection picker; None → Inbox)/trash, backlog drain (uses the configured `backlog` stage provider; the default gate-only drain now FAIL-FASTs via `readiness.require("classifier_gate")` → `503` with the real reason instead of a doomed background spin), `rescore-slate` (re-score the current slate in place with the live gate after a model upgrade). The keep/trash actions retain their `human_feedback` event; deliberate label writes additionally flow through `golden.label_verdicts` so an actual prior→new label transition is preserved. The per-card `verdict`/`verdict/undo` endpoints live in `_daily_verdict` (above). The inline funnel is a read-only count at selection; there is no separate funnel route |
+| `llm.py` | `POST /api/admin/llm-check` — manual operational probe of each pipeline stage's provider (returns per-stage operational\|fail); `GET /api/admin/llm-reachability` — cheap proactive reachability of each stage (`GET /models`, no tokens; returns per-stage `reachable` + `base_url`), polled by the deep-review surface to warn before a run; `GET /api/llm/checklist-engine` (is a cloud key saved) and `POST /api/llm/checklist-engine/test` (Settings → Checklist engine: saves a given cloud key to the OS keyring, never echoed, then asks the chosen engine one tiny question); `GET /api/llm/step-history` — median time and last success per step from existing run logs (Settings models table); `GET /api/llm/routing-change` — `{notice}`: one plain sentence when the deep-review route (provider · model · tier) changed in the last 3 days, else `null` (Today + Settings banner); `POST /api/admin/llm-models` — list a provider's available model ids for the Settings model-picker. Remote secret discovery requires a built-in preset or a current exact connection-task approval; saved membership alone and arbitrary draft bodies are insufficient. Local legacy listing never receives a stored secret; explicit none never resolves one |
+| `library.py` (goal board) | `POST /api/library/goal-board/{item_key}` starts goal-only enrichment for a usable reviewed PDF or returns its saved state; `GET` reports job state without starting it. Status: `idle` / `running` / `ready` / `error`; the board is read through the normal paper detail. |
 | `method_card.py` | `GET`/`POST /api/library/method-card/{item_key}` — "How it works" card state (`building`/`ready`/`failed`/`unavailable`); GET never starts a model call, POST starts the one job per paper (idempotent; failures retried no sooner than 300 s) |
 | `golden.py` | `/api/golden*` — labels, verdicts, review-detail, review-note, effective labels. `POST /verdict` resolves one real Zotero mirror target before side effects: a positive Today-feed verdict auto-materializes into Inbox and returns its new key; any already-materialized feed verdict (including `dont_read`) reuses the existing key; an unmaterialized negative stays local and never creates a rejected item. Label and comment mirror to that real key, never the synthetic `feed:` key. Newly-created items revalidate current label intent after materialization; an already-correct tag requires no physical write. `POST /review-note` `{item_key, note}` saves the user's free-text "My notes" jot to the `review_notes` table (always durable) then best-effort mirrors it to the Zotero item under `USER_NOTE_MARKER` (`note_written`/`note_error` in the reply; unmaterialized feed/note keys skip the mirror, refuses while Zotero is open) — decoupled from the verdict; `review-detail` returns the saved note as `user_note`. The local `label_verdicts` row is always the durable write, and `zotero_unavailable` mirror failures are swallowed (other write failures are reported in `label_error`/`note_error`). `GET /verdicts` takes an optional `source` provenance filter (e.g. `source=auto_quality` to list the auto quality-gate's hides for one-tap restore, without paging every `dont_read`). Submitting/deleting a verdict retains the backward-compatible `human_feedback` event and also records an idempotent `label_transition` assignment/change/retraction through the golden command seam The review-detail payload of a stable feed paper carries `pdf_held` (`qa.pdf_is_held`: a PDF is already held, no network; `has_pdf` stays «Zotero attachment»); the paper page uses it to offer Figures. |
 | `library.py` | `/api/library*` — whole-library reading queue (+ score `distribution`; `limit`≤10000; rows carry `abstract_preview` (260 chars), `decided` (owner's own verdict → sorted after undecided) and a plain-sentence `why_reason`, the response `decided_count`; for a search-free ranked queue rows add `rank_group`/`rank_parts` and the response `rank_coverage`/`rank_fill`/`balanced_weights` (the client's Order presets; see `services/library/README.md`); `semantic=true` + `search` → HYBRID search ranking: BM25 + dense embeddings + local cross-encoder rerank, response adds `semantic`/`reranked`/`reranker_loading`/`semantic_unavailable`), `reading-queue/status` (cheap in-memory job state, no Zotero read — polled while a Rescore computes), `review-fleet/run` + `review-fleet/status` — kick off / poll the background fleet that PRE-DECIDES a `proposed_verdict` for the chosen Read-next picks (explicit `item_keys` when the client pins its cool must/should-read set, else the top-`top_k` undecided picks — so the fleet reviews the SAME rows the UI counts, not a band-agnostic slice; reuses cached deep reviews; suggestions the user Confirms/Overrides, never auto-applied; status distinguishes `no_fetchable_source`, attempted `needs_library_login`, and setup-only `browser_extra_unavailable`; only login failures populate `needs_login_items` links), `university-access/status` + `university-login` — readiness + the one-time HEADED library login for the fleet's browser PDF fetch (non-arXiv/paywalled, via the optional `browser` extra), `fetch-fulltext` (+ `/status`) — acquire arXiv/Unpaywall/PMC/OpenAlex/direct OA PDFs and attach them natively to Zotero (background job; non-interactive, typed per-item outcomes, backup-first + connector-guarded), deep-review (the **per-paper** `item_key` run passes `acquire_missing=True` — a pick with no Zotero PDF gets one fetched first via `_pdf_acquire` (OA/PMC/library session) and reviewed from it, instead of being flagged `needs_pdf`; the top-`top_k` run doesn't, since the fleet pre-acquires), PDF stream, `section-summaries/{item_key}` (POST, idempotent) — Paper-map one-liners built on first open (`running`→`ready`/`unavailable`; sidecar, see `services/library/README.md`), `render/{item_key}` status (flags `stale` when the renderer revision changed) + `render/{item_key}/build` (can acquire a missing PDF via the OA/browser chain when the item has no Zotero attachment) + `/presentation` (served **inline** so the reader pane embeds it in an iframe) + `render/{item_key}/pdf` (serves the source PDF the brief was built from — acquired-cache or Zotero-attached — `inline`) + `/figures/{name}` — paper-brief artifacts written next to the PDF (single-file HTML brief + figures + audit; no automatic Markdown; arXiv source download only with explicit consent), `ask` (POST) — grounded per-paper Q&A in three `Literal`-validated modes (`comprehensive` uses structured review + PDF body; `full_text`; `retrieval`) with whole-document count answers and quote-grounded abstention (`answer=null` = honest abstain), `sync-rel-tags` (write `zs:rel/<band>` relevance tags → filter in Zotero), `sync-score-ranks` (stamp a whole-library goal-blended rank into every paper's Zotero Call Number → sort the entire library in Zotero; preserves users' own Call Numbers); both whole-library + backup-first |
@@ -131,6 +167,13 @@ __init__.include_routes(app)
 | `feedback_analysis.py` | `/api/feedback-analysis*` — Ops "Your decisions": `POST run` (one background analysis, 409 if running), `GET status\|latest` (plain-English summary), `PUT weekly` (on/off). Thin layer over `services/golden/feedback_analysis` |
 | `relabel_audit.py` | `/api/relabel-audit*` — test-retest reliability study |
 | `results.py` · `corpus.py` · `config.py` · `health.py` | dashboard/corpus/config/health |
+
+`GET /api/daily` attaches `evidence` keyed by `stable_feed_key` and `evidence_run`
+for the latest pass; `GET /api/daily/triage-status` includes the same run summary.
+`GET /api/daily/evidence?keys=a,b` only reads that projection (up to 500 keys or
+32,768 characters); it neither acquires PDFs nor records a visit.
+`POST /api/daily/evidence/run` requests a serial run (`{started}`); disabled
+requests are no-ops.
 | `_golden_helpers.py` | pure (non-HTTP) helpers for `golden.py` |
 | `_golden_border.py` | the `/api/golden/border-suggestions` active-learning endpoint, split out of `golden.py` to keep it under the 500-LOC cap; mounted on `golden.router` via `include_router` |
 

@@ -16,11 +16,10 @@ function EmptyShortlist({ preparing }) {
   return <div className="my-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
     <p className="text-sm font-medium text-slate-800">No papers in today’s shortlist yet.</p>
     <p className="mt-1 text-xs text-slate-600">
-      Today only shows feed papers that already have a full-text review.
-      {' '}{preparing || 'Papers you haven’t triaged are not analyzed yet, so they don’t appear here.'}
+      {preparing || 'No analyzed or not-yet-analyzed papers were selected from your triaged feeds.'}
     </p>
     <ul className="mt-2 list-disc space-y-1 pl-4 text-xs text-slate-600">
-      <li><span className="font-medium text-slate-800">New shortlist</span> (above) picks up to 15 reviewed papers; it does not analyze new ones.</li>
+      <li><span className="font-medium text-slate-800">New shortlist</span> (above) picks ranked papers from your triaged feeds; it does not start reviews.</li>
       <li><span className="font-medium text-slate-800">Triage backlog</span> (under More) ranks the un-triaged feed by relevance and marks those items read, so reviews can be prepared.</li>
       <li><Link to="/library" className="text-forest-800 underline">Library</Link> lists everything already saved in Zotero.</li>
     </ul>

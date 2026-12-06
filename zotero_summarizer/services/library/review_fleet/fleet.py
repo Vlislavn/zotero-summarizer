@@ -41,7 +41,7 @@ from typing import Any
 from zotero_summarizer.api.errors import APIError
 from zotero_summarizer.services._common import LOGGER
 from zotero_summarizer.services._io import now_iso_z
-from zotero_summarizer.services.library import _flight, deep_review, paper_render, reading_queue, review_detail
+from zotero_summarizer.services.library import _flight, _review_failures, deep_review, paper_render, reading_queue, review_detail
 from zotero_summarizer.services.library.review_fleet import propose, verdict_store
 
 _DEFAULT_TOP_K = 5
@@ -319,12 +319,13 @@ def _select_keys(queue: dict[str, Any], top_k: int) -> list[str]:
     (``user_priority``). Skipping the decided ones is what makes a re-run ADVANCE
     down the queue instead of re-chewing the same top picks. ``dont_read`` rows are
     already excluded upstream (they are "handled" in ``build_reading_queue``)."""
+    failed = _review_failures.active()
     keys: list[str] = []
     for row in queue.get("items") or []:
         if row.get("proposed_verdict") or row.get("user_priority"):
             continue
         key = str(row.get("item_key") or "")
-        if key:
+        if key and key not in failed:
             keys.append(key)
         if len(keys) >= top_k:
             break

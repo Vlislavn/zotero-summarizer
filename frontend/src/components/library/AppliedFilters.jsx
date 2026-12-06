@@ -4,7 +4,7 @@ import { BAND_LABEL, DEFAULT_SORT, SORT_FIELDS } from '../../utils/relevanceBand
 // `f` is the useLibraryFilters value; the smart filters count only while the model is ready
 // (otherwise the list is not filtered by them).
 const GOAL = { high: 'strong', low: 'weak' };
-const RIGOR = { high: 'A/B', low: 'C/D', nr: 'Not reviewed' };
+const RIGOR = { high: 'A/B', low: 'C/D', nr: 'No grade' };
 const CODE = { found: 'found', none: 'no link', nr: 'Not reviewed' };
 
 function chips(f, collectionName, modelReady) {

@@ -39,17 +39,17 @@ const openSheet = (props) => {
 };
 const titles = () => within(screen.getByRole('list', { name: 'list', hidden: true })).getAllByRole('listitem', { hidden: true }).map((li) => li.textContent);
 
-it('Rigor does not hide the unreviewed papers silently: a Not reviewed bucket carries their count', () => {
+it('Rigor does not hide the unreviewed papers silently: a No grade bucket carries their count', () => {
   const dialog = openSheet();
   const rigor = within(within(dialog).getByRole('group', { name: 'Rigor' }));
   expect(rigor.getByRole('button', { name: 'A/B 1' })).toBeTruthy();
   expect(rigor.getByRole('button', { name: 'C/D 1' })).toBeTruthy();
-  expect(rigor.getByRole('button', { name: 'Not reviewed 2' })).toBeTruthy();   // 1 + 1 + 2 = every row
+  expect(rigor.getByRole('button', { name: 'No grade 2' })).toBeTruthy();   // 1 + 1 + 2 = every row
 
   fireEvent.click(rigor.getByRole('button', { name: 'A/B 1' }));
   expect(titles()).toEqual(['Alpha']);
   fireEvent.click(rigor.getByRole('button', { name: 'A/B 1' }));
-  fireEvent.click(rigor.getByRole('button', { name: 'Not reviewed 2' }));
+  fireEvent.click(rigor.getByRole('button', { name: 'No grade 2' }));
   expect(titles()).toEqual(['Charlie', 'Delta']);
 });
 

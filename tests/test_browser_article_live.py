@@ -19,7 +19,7 @@ from tests.test_browser_egress_live import (  # noqa: F401
     cdp_commands,
     origin_lab,
 )
-from zotero_summarizer.integrations import browser_fetch
+from zotero_summarizer.integrations import browser_fetch, pdf_fetch
 
 
 pytestmark = pytest.mark.skipif(
@@ -42,7 +42,7 @@ def test_javascript_article_text_and_unicode_are_in_rendered_pdf(tmp_path, origi
     )
     assert result == article_snapshot_path
     assert article_snapshot_path.is_file()
-    assert not browser_fetch._cache_path(article_url, cache).exists()
+    assert not pdf_fetch.cached_path(article_url, cache).exists()
     pdf_bytes = result.read_bytes()
     assert pdf_bytes.startswith(b"%PDF")
     assert 0 < len(pdf_bytes) <= _ARTICLE_SOURCE_CAP_BYTES
@@ -125,7 +125,7 @@ def test_chrome_channel_persistent_text_fallback_preserves_full_unicode_article(
     profile = tmp_path / "chrome-profile"
     article_url = "http://paper.example/article_dynamic"
     cache = tmp_path / "cache"
-    raw_publisher_path = browser_fetch._cache_path(article_url, cache)
+    raw_publisher_path = pdf_fetch.cached_path(article_url, cache)
     article_snapshot_path = (
         cache / "article-snapshots" / f"{hashlib.sha256(article_url.encode('utf-8')).hexdigest()}.pdf"
     )

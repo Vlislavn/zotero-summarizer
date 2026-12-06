@@ -46,6 +46,8 @@ class LLMClient(Protocol):
 class InstrumentedLLMClient:
     """Provider-neutral logging wrapper for OpenAI-compatible LLM clients."""
 
+    journal_route: tuple[str | None, str | None, bool] = (None, None, False)
+
     def __init__(self, inner: LLMClient, *, structured_output: bool = False,
                  verification_guard: Any = None, owned_transport: Any = None,
                  before_request: Any = None, max_tokens: int | None = None,

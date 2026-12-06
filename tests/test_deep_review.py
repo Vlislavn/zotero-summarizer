@@ -93,15 +93,11 @@ def _wire(monkeypatch, config, *, reader, extractor):
     monkeypatch.setattr(_digest_verification, "verify_digest", _accepted_checks)
     monkeypatch.setattr(deep_review.factory, "resolve_stage_client", lambda app, stage, **kwargs: _StubLLM())
     monkeypatch.setattr(deep_review, "get_state", lambda: _fake_state(config, extractor=extractor, reader=reader))
-    # Keep ORCHESTRATION tests hermetic: stub the heavy enrichment layers (real
-    # quality-eval + goal-summaries pull a local LLM + a 1.3GB embedder and have
-    # their own unit tests). This test asserts the orchestrator ATTACHES them.
+    # Keep orchestration tests hermetic: the independent quality checks use an LLM.
     def _stub_layers(ctx):
-        goals = list(getattr(ctx.config, "research_goals", []) or [])
-        return ({"quality_band": "neutral"},
-                [{"goal": g, "retrieval_state": "miss"} for g in goals],
+        return ({"quality_band": "neutral"}, None,
                 {"type": "empirical_ml", "confidence": 0.9, "source": "llm"},
-                None, None)   # section_overlay (4th) + code_link (5th) — None when absent
+                None, None)   # no goal board, section overlay or code link
     monkeypatch.setattr(deep_review._deep_review_layers, "extra_layers", _stub_layers)
 
 
@@ -146,11 +142,10 @@ def test_run_job_writes_digest_entry(config, monkeypatch):
     assert rendered.parameters.dataset == "DATASET"
     assert "DATASET" in build_digest_note_html(rendered)
     assert entry["reviewed_at"]
-    # The confusing relevance re-score is gone; the goal-aligned layers are attached
-    # (quality verdict + per-goal board), each independently-skippable.
+    # Quality is attached; the per-goal board is only built when asked for.
     assert "fulltext_composite" not in entry
-    assert "quality" in entry and "goal_summaries" in entry
-    assert isinstance(entry["goal_summaries"], list)
+    assert "quality" in entry
+    assert entry["goal_summaries"] is None
     assert deep_review.status()["status"] == "ready"
     assert deep_review.status()["completed"] == 1
 
@@ -344,14 +339,13 @@ def test_lean_tier_uses_lean_max_text_chars(config, monkeypatch):
 def test_mlx_shape_loopback_but_not_lean_uses_full_tier(config, monkeypatch):
     """Regression (2026-06-15 /verify finding): a loopback-but-not-lean provider —
     the MLX shape `is_local=True, lean_deep_review=False` — must get the FULL tier:
-    full max_text_chars on the digest, the full self_consistency_runs, and per-goal
-    summaries (NOT batched). Before the fix the tier keyed on is_local, so MLX (on
+    full max_text_chars on the digest and full self_consistency_runs.
+    Before the fix the tier keyed on is_local, so MLX (on
     127.0.0.1:8080) wrongly ran the lean tier and silently degraded the digest."""
     from zotero_summarizer.services.library import _paper_goal_summaries, quality_eval
 
     reader = _StubReader({"K1": _detail()})
-    # NOT _wire: we want the real _extra_layers so we can capture the tier values it
-    # forwards to evaluate_quality + summarize_for_goals.
+    # NOT _wire: keep the real layers to capture the tier values sent to evaluate_quality.
     monkeypatch.setattr(deep_review, "get_state", lambda: types.SimpleNamespace(
         app_state=types.SimpleNamespace(config=config), pdf_extractor=_StubExtractor("BODY TEXT"),
         unpaywall_client=None, zotero_reader=reader,
@@ -372,7 +366,7 @@ def test_mlx_shape_loopback_but_not_lean_uses_full_tier(config, monkeypatch):
     )
     monkeypatch.setattr(
         _paper_goal_summaries, "summarize_for_goals",
-        lambda **kw: captured.update(batch=kw.get("batch")) or [],
+        lambda **kw: pytest.fail("Deep review must not build the goal board"),
     )
 
     _run([{"item_key": "K1", "title": "T"}])
@@ -380,7 +374,7 @@ def test_mlx_shape_loopback_but_not_lean_uses_full_tier(config, monkeypatch):
     assert seen_digest[-1] == config.quality_review.max_text_chars          # full digest cap, not lean
     assert captured["runs"] == config.quality_review.self_consistency_runs  # full rubric runs (3), not 1
     assert captured["eval_max"] == config.quality_review.max_text_chars     # full eval cap
-    assert captured["batch"] is False                                       # per-goal, NOT batched
+    assert deep_review.get_cached_review("K1")["goal_summaries"] is None
 
 
 def test_assess_digest_maps_fields_and_injects_goals(config):

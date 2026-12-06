@@ -85,6 +85,8 @@ def _prompt_contract_text() -> dict[str, str]:
     )
     from zotero_summarizer.services.library.review_fleet import propose
 
+    # Keep the existing goal-module fingerprint in v3: moving this display-only
+    # layer on demand must not re-queue stored reviews by changing their identity.
     modules = (
         analysis_extractor, _deep_review_layers, _feed_assessment, _field_repair, _map_reduce, _paper_goal_summaries,
         _paper_section_summaries, _paper_type_checklists, _quality_prompts,
@@ -112,7 +114,7 @@ def build_review_identity(
     *, config: Any, pdf_path: str, source_kind: str, focus_prompt: str,
 ) -> dict[str, str]:
     # Identity tracks ONLY inputs that change review content: the resolved review
-    # model/thinking/timeouts, research goals (the goal layer), the output schema,
+    # model/thinking/timeouts, research goals (also used in the digest), the output schema,
     # the focus prompt, the user-overridable prompt templates and the prompt/contract
     # TEXT. Ranking/scheduling/card knobs and unrelated source edits deliberately stay
     # out, so they never stale a review.

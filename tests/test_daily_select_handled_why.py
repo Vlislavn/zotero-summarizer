@@ -12,10 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from zotero_summarizer.services.triage.daily_select import (
-    assemble_daily_slate,
-    count_awaiting_unhandled,
-)
+from zotero_summarizer.services.triage.daily_select import assemble_daily_slate
 from zotero_summarizer.storage import repositories as repo
 from tests._daily_select_helpers import _DEFAULT_NOW, _create_db, _insert, _make_shap_json
 
@@ -70,34 +67,6 @@ def test_labeled_paper_excluded_from_slate(triage_db: Path) -> None:
     keys = {p.item_key for p in slate.papers}
     assert "http://arxiv.org/abs/C" not in keys
     assert "http://arxiv.org/abs/D" in keys
-
-
-def test_count_awaiting_unhandled_excludes_handled(triage_db: Path) -> None:
-    # Two pending papers; one already labeled (handled). The honest counter the
-    # Today header now uses must report 1, not 2 (the old raw count returned 2
-    # and disagreed with the slate).
-    _insert(triage_db, item_key="http://arxiv.org/abs/X", decision="triaged_pending",
-            composite_score=4.0, feed_item_id=801)
-    _insert(triage_db, item_key="http://arxiv.org/abs/Y", decision="triaged_pending",
-            composite_score=3.0, feed_item_id=802)
-    repo.insert_or_update_label_verdict(
-        triage_db, item_key="feed:801",
-        original_derived_priority="could_read", user_priority="dont_read", comment="",
-    )
-    assert count_awaiting_unhandled(triage_db) == 1
-    # Matches the slate's own count exactly (single source of truth).
-    slate = assemble_daily_slate(db_path=triage_db, K=5, now=_DEFAULT_NOW)
-    assert count_awaiting_unhandled(triage_db) == len(slate.papers)
-
-
-def test_count_awaiting_unhandled_zero_when_all_handled(triage_db: Path) -> None:
-    _insert(triage_db, item_key="http://arxiv.org/abs/Z", decision="triaged_pending",
-            composite_score=4.0, feed_item_id=811)
-    repo.insert_or_update_label_verdict(
-        triage_db, item_key="feed:811",
-        original_derived_priority="could_read", user_priority="must_read", comment="",
-    )
-    assert count_awaiting_unhandled(triage_db) == 0
 
 
 def test_handled_paper_excluded_from_recent_fallback(triage_db: Path) -> None:

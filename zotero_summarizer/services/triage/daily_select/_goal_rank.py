@@ -9,7 +9,7 @@ stored ``aux_context.goal_sims`` max (``candidate["goal_sim"]``). A row without 
 goal cosine scores 0.0 (below every evidenced row); a pool with NO goal cosine folds
 back to the composite order (``blend_scores`` contract).
 
-The ranker id is an operational setting (``settings.today_ranker``), outside
+The ranker id is an operational setting (``runtime.today_ranker``), outside
 review identity.
 """
 from __future__ import annotations
@@ -18,7 +18,6 @@ from typing import Any
 
 from zotero_summarizer.services.model.rank_blend import blend_scores
 
-GOAL_COS = "goal_cos_v1"
 GOAL_COS_WEIGHT = 1.0  # blend_scores(goal_weight=): relevance gets 1 - weight = 0
 
 

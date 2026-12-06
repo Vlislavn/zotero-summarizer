@@ -8,7 +8,7 @@ that close that gap:
 
   * Layer 1 (triage): :func:`dedup_against_processed` rejects an incoming feed
     item whose DOI/arXiv already exists in ``processed_feed_items``.
-  * Layer 2 (slate): :func:`assemble_daily_slate` / :func:`count_awaiting_unhandled`
+  * Layer 2 (slate): :func:`assemble_daily_slate`
     drop an awaiting card that duplicates a decided / in-library paper, and
     collapse same-paper copies that arrived under different GUIDs.
 
@@ -22,10 +22,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from zotero_summarizer.services.triage.daily_select import (
-    assemble_daily_slate,
-    count_awaiting_unhandled,
-)
+from zotero_summarizer.services.triage.daily_select import assemble_daily_slate
 from zotero_summarizer.storage import feeds as feeds_storage
 from tests._daily_select_helpers import _DEFAULT_NOW, _create_db, _insert
 
@@ -54,7 +51,6 @@ def test_slate_drops_awaiting_dupe_of_user_rejected(triage_db: Path) -> None:
     _insert(triage_db, item_key="new-guid", decision="awaiting_review",
             composite_score=4.5, doi="10.1/paperA")
     assert _slate_keys(triage_db) == []
-    assert count_awaiting_unhandled(triage_db) == 0
 
 
 def test_slate_drops_awaiting_dupe_of_selected_by_arxiv(triage_db: Path) -> None:
@@ -86,7 +82,6 @@ def test_slate_collapses_same_doi_awaiting_copies_keep_newest(triage_db: Path) -
             composite_score=4.0, doi="10.9/dup", created_at=newer)
     keys = _slate_keys(triage_db)
     assert keys == ["copy-new"]
-    assert count_awaiting_unhandled(triage_db) == 1
 
 
 def test_slate_keeps_distinct_paper_no_false_positive(triage_db: Path) -> None:
@@ -137,7 +132,6 @@ def test_slate_drops_no_id_card_re_arriving_under_trashed_guid(triage_db: Path) 
     _insert(triage_db, item_key="same-guid", decision="awaiting_review",
             composite_score=4.5)  # same guid, new feed_item_id, still no ids
     assert _slate_keys(triage_db) == []
-    assert count_awaiting_unhandled(triage_db) == 0
 
 
 def test_slate_drops_no_id_card_trashed_in_zotero_by_guid(triage_db: Path) -> None:

@@ -1,9 +1,7 @@
-"""The auto QUALITY GATE — quality as a conjunctive hard filter (precision mode).
+"""Quality gate: mark-only by default; hide mode writes reversible tick labels.
 
-The user's philosophy: ``quality ∧ match``, quality is a HARD filter. A bad paper
-on-topic must NOT surface. This tests the gate's two layers + the safety properties:
-L1 (LLM score floor) / L2 (grade D | band flag) hide; None signals + red_flags-alone
-do NOT hide; a human verdict is never clobbered; a manual relabel restores.
+L1 uses the relevance floor. L2 uses D or (C and flag). Missing evidence and red
+flags alone never hide, and ticks preserve human verdicts.
 """
 from __future__ import annotations
 
@@ -122,6 +120,10 @@ def test_review_callers_preserve_labels_until_explicit_triage_gate(monkeypatch, 
     _tick._maybe_auto_quality_gate("test-disabled", dry_run=False)
     assert list_all_label_verdicts(db) == before
     monkeypatch.setenv("ZS_AUTO_QUALITY_GATE", "1")
+    monkeypatch.delenv("ZS_QUALITY_GATE_MODE", raising=False)
+    _tick._maybe_auto_quality_gate("test-mark-only", dry_run=False)
+    assert list_all_label_verdicts(db) == before
+    monkeypatch.setenv("ZS_QUALITY_GATE_MODE", "hide")
     _tick._maybe_auto_quality_gate("test-explicit-triage", dry_run=False)
     assert get_label_verdict(db, "REVIEWED")["source"] == VERDICT_SOURCE_AUTO_QUALITY
     assert get_label_verdict(db, "UNRELATED")["source"] == VERDICT_SOURCE_AUTO_QUALITY
@@ -141,13 +143,13 @@ def test_l1_llm_score_floor_hides_low_keeps_rest():
 def test_l2_grade_and_band_hide_even_with_high_llm_score():
     # full-text bad quality outranks the abstract-based LLM score
     assert should_auto_hide(relevance_score=5, quality={"grade": "D"})[0] is True
-    assert should_auto_hide(relevance_score=5, quality={"quality_band": "flag"})[0] is True
+    assert should_auto_hide(relevance_score=5, quality={"grade": "C", "quality_band": "flag"})[0] is True
 
 
 def test_l2_keeps_good_and_borderline_quality():
     assert should_auto_hide(relevance_score=4, quality={"grade": "A"}) == (False, "")
     assert should_auto_hide(relevance_score=4, quality={"grade": "B"}) == (False, "")
-    # C / uncertain / neutral are NOT auto-hidden (left for the human)
+    # C alone and non-flag bands are NOT auto-hidden.
     assert should_auto_hide(relevance_score=4, quality={"grade": "C"}) == (False, "")
     assert should_auto_hide(relevance_score=4, quality={"quality_band": "uncertain"}) == (False, "")
     assert should_auto_hide(relevance_score=4, quality={"quality_band": "neutral"}) == (False, "")
@@ -155,7 +157,7 @@ def test_l2_keeps_good_and_borderline_quality():
 
 def test_red_flags_alone_do_not_hide():
     # red_flags / overstatements only cut the fleet confidence + render a ⚠️ chip;
-    # hiding on them alone is too aggressive — they need a D grade or flag band.
+    # hiding on them alone is too aggressive — they need D or C with flag.
     q = {"grade": "C", "quality_band": "neutral", "red_flags": ["x"], "overstatements": ["y"]}
     assert should_auto_hide(relevance_score=4, quality=q) == (False, "")
 
@@ -175,9 +177,9 @@ def test_gate_hides_bad_quality_and_writes_auto_source(tmp_path):
     _seed_row(db, item_key="BAD_D", priority="could_read", llm_score=5)
     _seed_row(db, item_key="BAD_FLAG", priority="should_read", llm_score=5)
     _seed_row(db, item_key="LOW_LLM", priority="could_read", llm_score=2)
-    reviews = _reviews({"BAD_D": {"grade": "D"}, "BAD_FLAG": {"quality_band": "flag"}})
+    reviews = _reviews({"BAD_D": {"grade": "D"}, "BAD_FLAG": {"grade": "C", "quality_band": "flag"}})
 
-    hidden = apply_auto_quality_gate(db, reviews)
+    hidden = apply_auto_quality_gate(db, reviews, mode="hide")
 
     assert hidden == 3
     assert get_label_verdict(db, "GOOD_A") is None          # kept
@@ -197,7 +199,7 @@ def test_gate_never_clobbers_a_user_verdict(tmp_path):
     )
     reviews = _reviews({"USER_KEPT": {"grade": "D"}})
 
-    hidden = apply_auto_quality_gate(db, reviews)
+    hidden = apply_auto_quality_gate(db, reviews, mode="hide")
 
     assert hidden == 0
     # the human verdict is intact
@@ -211,7 +213,7 @@ def test_manual_relabel_restores_an_auto_hidden_row(tmp_path):
     _seed_row(db, item_key="AUTO_D", priority="could_read", llm_score=5)
     reviews = _reviews({"AUTO_D": {"grade": "D"}})
 
-    apply_auto_quality_gate(db, reviews)
+    apply_auto_quality_gate(db, reviews, mode="hide")
     assert get_label_verdict(db, "AUTO_D")["source"] == VERDICT_SOURCE_AUTO_QUALITY
 
     # the user overrides: a manual could_read flips the row back to user source
@@ -240,7 +242,7 @@ def test_gate_rejects_unparseable_payload(tmp_path):
     reviews = _reviews({"CLEAN_D": {"grade": "D"}})
 
     with pytest.raises(json.JSONDecodeError):
-        apply_auto_quality_gate(db, reviews)
+        apply_auto_quality_gate(db, reviews, mode="hide")
     assert get_label_verdict(db, "CORRUPT") is None
 
 
@@ -251,6 +253,7 @@ def test_gate_runner_propagates_cache_read_failure(monkeypatch):
         raise OSError("review cache unavailable")
 
     monkeypatch.setenv("ZS_AUTO_QUALITY_GATE", "1")
+    monkeypatch.setenv("ZS_QUALITY_GATE_MODE", "hide")
     monkeypatch.setattr(deep_review, "current_reviews", unreadable)
     with pytest.raises(OSError, match="review cache unavailable"):
         quality_gate.fire_full()
@@ -263,7 +266,7 @@ def test_disabled_config_hides_nothing(tmp_path):
 
     # empty hide-sets + a floor nothing can hit → no hides (the "gate OFF" contract)
     hidden = apply_auto_quality_gate(
-        db, reviews, llm_floor=0, hide_grades=(), hide_bands=(),
+        db, reviews, mode="hide", llm_floor=0, hide_grades=(), hide_bands=(),
     )
     assert hidden == 0
     assert list_all_label_verdicts(db) == []

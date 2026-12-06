@@ -1,5 +1,5 @@
 """Deep-review model tiering: the known-cheap sub-calls ride the light (feed)
-client, the goal summaries stay on the strong deep_review model.
+client. Goal summaries are now on demand only.
 
 Routing uses the identity of the sub-task, not a difficulty estimate. This exercises
 ``_deep_review_layers.extra_layers`` directly so it stays small + self-contained.
@@ -53,7 +53,7 @@ def test_extra_layers_routes_cheap_calls_to_light_llm(monkeypatch):
 
     assert got["quality"].client is light   # rubric / overstatement / self-verify → feed light
     assert "section" not in got             # section one-liners are built on open, not at review time
-    assert got["goals"].client is strong    # goal summaries stay on the strong model
+    assert "goals" not in got               # goal board is built only by explicit request
 
 
 def test_extra_layers_falls_back_to_strong_when_no_light(monkeypatch):

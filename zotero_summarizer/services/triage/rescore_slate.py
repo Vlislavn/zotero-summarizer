@@ -27,7 +27,10 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import time
 from datetime import datetime, timezone
+from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from zotero_summarizer.services._common import settings as get_settings
@@ -37,6 +40,10 @@ from zotero_summarizer.services.triage.daily_select._candidate import row_presti
 from zotero_summarizer.storage import feeds as feeds_storage
 
 LOGGER = logging.getLogger(__name__)
+_LOOKBACK_HOURS = 168
+_BACKLOG_CAP = 25
+_RESCORE_RECEIPT_LOCK = Lock()
+_last_default_rescore: tuple[Path, str] | None = None
 
 
 def _venue_from_payload(payload: dict[str, Any]) -> str:
@@ -84,16 +91,31 @@ def _priority_hist(rows: list[dict[str, Any]]) -> dict[str, int]:
     return hist
 
 
-def rescore_slate(*, lookback_hours: int = 168, backlog_cap: int = 25) -> dict[str, Any]:
-    """Re-score the current Today slate pool in place. Returns counts +
-    before/after distributions. Message-only no-op when the gate is off."""
+def rescore_slate(
+    *, lookback_hours: int = _LOOKBACK_HOURS, backlog_cap: int = _BACKLOG_CAP,
+    skip_if_current: bool = False,
+) -> dict[str, Any]:
+    """Re-score the current Today pool in place. Only a drain with no new rows
+    opts out when this project last completed a default rescore under this gate."""
+    global _last_default_rescore
     gate = getattr(get_state(), "classifier_gate", None)
     if gate is None:
         return {"rescored": 0, "message": "Classifier gate not loaded — restart the server first."}
 
     settings_ = get_settings()
+    gate_sha = gate.model_sha256
+    default_pool = (lookback_hours, backlog_cap) == (_LOOKBACK_HOURS, _BACKLOG_CAP)
+    receipt = (settings_.triage_db_path, gate_sha)
+    with _RESCORE_RECEIPT_LOCK:
+        if skip_if_current and default_pool and receipt == _last_default_rescore:
+            LOGGER.info("rescore_slate: skipped unchanged gate=%s with no new backlog rows", gate_sha[:12])
+            return {"rescored": 0, "message": "Slate already scored by the current gate."}
+        # If this attempt fails, an older success cannot cover its new rows.
+        _last_default_rescore = None
     config = get_state().app_state.config
     now = datetime.now(timezone.utc)
+    started = time.monotonic()
+    LOGGER.info("rescore_slate: starting gate=%s", gate_sha[:12])
 
     conn = sqlite3.connect(str(settings_.triage_db_path))
     conn.row_factory = sqlite3.Row
@@ -103,6 +125,8 @@ def rescore_slate(*, lookback_hours: int = 168, backlog_cap: int = 25) -> dict[s
         )
         scorable = [r for r in rows if (r.get("abstract") or "").strip()]
         if not scorable:
+            with _RESCORE_RECEIPT_LOCK:
+                _last_default_rescore = receipt if default_pool else None
             return {"rescored": 0, "message": "No scorable slate rows in window.", "candidates": len(rows)}
 
         payloads = {r["id"]: (json.loads(r["shap_contribs_json"]) if (r.get("shap_contribs_json") or "").strip() else {})
@@ -138,13 +162,15 @@ def rescore_slate(*, lookback_hours: int = 168, backlog_cap: int = 25) -> dict[s
                 "reading_priority": pred.predicted_priority,
                 "_payload": json.loads(new_json),
             })
-        conn.commit()
+        with _RESCORE_RECEIPT_LOCK:
+            conn.commit()
+            _last_default_rescore = receipt if default_pool else None
     finally:
         conn.close()
 
     after_prestige = [row_prestige({}, ar["_payload"]) for ar in after_rows]
-    gate_sha = gate.model_sha256
-    LOGGER.info("rescore_slate: rescored=%d skipped=%d gate=%s", rescored, skipped, gate_sha[:12])
+    LOGGER.info("rescore_slate: rescored=%d skipped=%d gate=%s elapsed_seconds=%.2f",
+                rescored, skipped, gate_sha[:12], time.monotonic() - started)
     return {
         "rescored": rescored,
         "skipped": skipped,

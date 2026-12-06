@@ -42,16 +42,16 @@ def load_feed_row(db_path: Path, item_key: str) -> dict[str, Any] | None:
 
 def build_proposal(
     *, surface: str, row: dict[str, Any] | None = None, item_key: str = "",
-    priority: str | None = None,
+    priority: str | None = None, review_ready: bool | None = None,
 ) -> str:
-    """JSON snapshot: proposed verdict, rank score, grade, band, freshness, surface, ids."""
+    """JSON snapshot of the app's proposal and any explicit Add readiness observation."""
     row = row or {}
     keys = row_feed_keys(row) if row else []
     if item_key and item_key not in keys:
         keys.append(item_key)
     review = _review_for(keys)
     quality = review.get("quality") or {}
-    digest = review.get("model_digest") or review.get("digest") or {}
+    digest = review.get("digest") or {}
     prov = review.get("provenance") or {}
     proposed = priority if priority is not None else (row.get("reading_priority") or "").strip() or None
     snapshot = {
@@ -61,7 +61,7 @@ def build_proposal(
         "surprise_score": row.get("surprise_score"),
         "corpus_affinity": row.get("corpus_affinity"),
         "model_version": row.get("model_version"),
-        "grade": quality.get("grade") or digest.get("grade") or None,
+        "grade": (digest.get("grade") if digest else quality.get("grade")) or None,
         "quality_band": quality.get("quality_band"),
         "read_decision": review.get("model_read_decision"),
         "review_freshness": (review.get("review_freshness") or {}).get("status"),
@@ -70,4 +70,6 @@ def build_proposal(
         "surface": surface,
         "captured_at": datetime.now(timezone.utc).isoformat(),
     }
+    if review_ready is not None:
+        snapshot["review_ready"] = review_ready
     return json.dumps(snapshot, sort_keys=True)

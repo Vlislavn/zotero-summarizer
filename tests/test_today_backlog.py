@@ -130,8 +130,8 @@ def test_backlog_single_slot_claim():
 
 def _tick_report(**overrides):
     from types import SimpleNamespace
-    base = dict(fetched=0, triaged=0, gate_rejected=0, fast_rejected=0,
-                errors=0, fatal_llm_error=False)
+    base = dict(tick_id="test-tick", fetched=0, triaged=0, gate_rejected=0,
+                fast_rejected=0, scored=0, errors=0, fatal_llm_error=False)
     base.update(overrides)
     return SimpleNamespace(**base)
 
@@ -146,6 +146,13 @@ def stage_client(monkeypatch):
     client = Mock(return_value=object())
     monkeypatch.setattr(triage_backlog.factory, "resolve_stage_client", client)
     return client
+
+
+@pytest.fixture
+def stub_today_post_stages(monkeypatch):
+    from zotero_summarizer.services.triage import feeds
+
+    monkeypatch.setattr(feeds, "run_today_post_stages", lambda tick_id: None)
 
 
 def _fake_state(*, gate_only: bool, classifier_gate: object = _GATE_SENTINEL):
@@ -212,7 +219,7 @@ def test_drain_stops_immediately_on_fatal_llm_error(monkeypatch, stage_client):
     assert "fatal" in (st["error"] or "").lower()
 
 
-def test_drain_finishes_when_backlog_empty(monkeypatch):
+def test_drain_finishes_when_backlog_empty(monkeypatch, stub_today_post_stages):
     from unittest.mock import MagicMock
     import zotero_summarizer.services._common as common
     from zotero_summarizer.services.triage import feeds
@@ -241,7 +248,7 @@ def test_drain_finishes_when_backlog_empty(monkeypatch):
     assert st["gate_reject_rate"] == round(90 / 95, 3)
 
 
-def test_drain_rescores_slate_on_completion(monkeypatch):
+def test_drain_rescores_slate_on_completion(monkeypatch, stub_today_post_stages):
     """When a drain finishes, the Today slate is re-scored under the live gate so
     the freshly-drained rows rank consistently with what was already there — the
     user never has to press "Rescore slate" by hand after a backlog run."""
@@ -259,17 +266,17 @@ def test_drain_rescores_slate_on_completion(monkeypatch):
     ])
     monkeypatch.setattr(feeds, "run_daemon_tick", tick)
 
-    rescore_calls: list[int] = []
+    rescore_calls: list[bool] = []
 
-    def fake_rescore():
-        rescore_calls.append(1)
+    def fake_rescore(*, skip_if_current):
+        rescore_calls.append(skip_if_current)
         return {"rescored": 7, "skipped": 0}
 
     monkeypatch.setattr(rescore_mod, "rescore_slate", fake_rescore)
 
     triage_backlog._drain_worker()
 
-    assert rescore_calls == [1]                      # rescored exactly once, after the drain
+    assert rescore_calls == [False]                  # new rows force one rescore
     st = triage_backlog.status()
     assert st["done"] is True
     assert st["rescored"] == 7                        # count surfaced for the UI
@@ -294,7 +301,7 @@ def test_drain_does_not_rescore_on_fatal_error(monkeypatch, stage_client):
 
     rescore_calls: list[int] = []
     monkeypatch.setattr(rescore_mod, "rescore_slate",
-                        lambda: rescore_calls.append(1) or {"rescored": 0})
+                        lambda **_: rescore_calls.append(1) or {"rescored": 0})
 
     triage_backlog._drain_worker()
 
@@ -302,7 +309,7 @@ def test_drain_does_not_rescore_on_fatal_error(monkeypatch, stage_client):
     assert triage_backlog.status()["rescored"] is None
 
 
-def test_drain_records_rescore_error_but_still_finishes(monkeypatch):
+def test_drain_records_rescore_error_but_still_finishes(monkeypatch, stub_today_post_stages):
     """A rescore blow-up after a successful drain is recorded, not raised — the
     items are already triaged + persisted, so the job still completes."""
     from unittest.mock import MagicMock
@@ -319,7 +326,7 @@ def test_drain_records_rescore_error_but_still_finishes(monkeypatch):
     ])
     monkeypatch.setattr(feeds, "run_daemon_tick", tick)
 
-    def boom():
+    def boom(*, skip_if_current):
         raise RuntimeError("rescore down")
 
     monkeypatch.setattr(rescore_mod, "rescore_slate", boom)
@@ -332,7 +339,7 @@ def test_drain_records_rescore_error_but_still_finishes(monkeypatch):
     assert "rescore down" in (st["rescore_error"] or "")
 
 
-def test_drain_ml_only_is_gate_only_with_no_llm(monkeypatch, stage_client):
+def test_drain_ml_only_is_gate_only_with_no_llm(monkeypatch, stage_client, stub_today_post_stages):
     """Default drain (bulk_drain_gate_only=True): gate_only tick, review_mode
     explicitly False (so rows are triaged_pending + marked read), and NO LLM
     client is ever resolved."""

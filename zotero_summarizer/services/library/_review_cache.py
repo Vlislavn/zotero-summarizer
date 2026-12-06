@@ -77,9 +77,14 @@ def _write_all(reviews: dict[str, Any], *, publication_key: str | None = None) -
 
 
 def _write_one(item_key: str, entry: dict[str, Any]) -> None:
-    """Publish a fresh revision even for A→B→A, without changing review DTOs."""
+    """Publish a fresh revision except when a placeholder would erase retained prose."""
+    from zotero_summarizer.services.library.review_eligibility import usable_review
+
     with review_publication_lock():
         reviews = _read_all()
+        # Inspect the retained bytes, not a currentness projection taken before locking.
+        if entry.get("needs_pdf") and usable_review(reviews.get(item_key)):
+            return
         reviews[item_key] = entry
         _write_all(reviews, publication_key=item_key)
 
@@ -96,6 +101,24 @@ def keep_previous_if_downgraded(entry: dict[str, Any], prior: dict[str, Any] | N
 
     if usable_review(prior) and _depth(entry) == "fast" and _depth(prior) != "fast":
         entry["previous_review"] = {key: value for key, value in prior.items() if key != "previous_review"}
+
+
+def keep_goal_board(entry: dict[str, Any], prior: dict[str, Any] | None, goals: list[str]) -> dict[str, Any]:
+    """Re-review need not discard a board already generated for these PDF bytes and goals."""
+    if not entry.get("digest") or entry.get("goal_summaries") or not prior or not prior.get("goal_summaries"):
+        return entry
+    source = (entry.get("review_identity") or {}).get("source_sha256")
+    board = prior["goal_summaries"]
+    if (not source or source == "missing" or source != (prior.get("review_identity") or {}).get("source_sha256")
+            or not isinstance(board, list) or any(not isinstance(g, dict) for g in board)
+            or [g.get("goal") for g in board] != [goal for goal in goals if goal.strip()]):
+        return entry
+    from zotero_summarizer.services.library._digest_audit import bind_cached_audit
+
+    overlay, old_overlay = entry.get("section_overlay"), prior.get("section_overlay")
+    if overlay and old_overlay and overlay.get("sections") == old_overlay.get("sections"):
+        entry["section_overlay"] = {**overlay, "goals": old_overlay.get("goals", [])}
+    return bind_cached_audit({**entry, "goal_summaries": board})
 
 
 def get_cached_review(item_key: str) -> dict[str, Any] | None:
@@ -227,22 +250,26 @@ def get_usable_review(item_key: str) -> dict[str, Any] | None:
     return _project_usable(_read_all().get(item_key), item_key)
 
 
-def _project_all(project: Callable[[dict[str, Any] | None, str], dict[str, Any] | None]) -> dict[str, Any]:
+def _project_all(
+    project: Callable[[dict[str, Any] | None, str], dict[str, Any] | None], *, readonly: bool = False,
+) -> dict[str, Any]:
     """Read every stored review, prime PDF identities once, keep what ``project`` returns."""
     from zotero_summarizer.services.library._review_identity import prime_pdf_paths
 
-    entries = _read_all()
+    entries = _read_all(readonly=True) if readonly else _read_all()
     prime_pdf_paths(entries)
     return {key: projected for key, entry in entries.items()
             if (projected := project(entry, key)) is not None}
 
 
-def usable_reviews() -> dict[str, Any]:
+def usable_reviews(*, readonly: bool = False) -> dict[str, Any]:
     """Current + outdated (valid) reviews, each tagged with ``review_freshness``.
-    Display/Today seam: the strict ``current_reviews`` stays for correctness-critical
-    consumers (Zotero note sync, regeneration prewarm)."""
+
+    Today evidence primes this snapshot with ``readonly=True`` before ranking:
+    a corrupt review cache may stop the evidence job but is never quarantined by it.
+    """
     with request_memo():
-        return memoized("usable_reviews", lambda: _project_all(_project_usable))
+        return memoized("usable_reviews", lambda: _project_all(_project_usable, readonly=readonly))
 
 
 def get_current_review(item_key: str) -> dict[str, Any] | None:
@@ -273,20 +300,8 @@ def current_reviews() -> dict[str, Any]:
         return memoized("current_reviews", lambda: _project_all(_project_current))
 
 
-def current_reviews_for_keys(item_keys: list[str]) -> dict[str, Any]:
-    """Check only requested identities; invalid cache bytes fail without repair."""
-    keys = {key for key in item_keys if key}
-    if not keys:
-        return {}
-    stored = _read_all(readonly=True)
-    return {key: projected for key in keys
-            if (projected := _project_current(stored.get(key), key)) is not None}
-
-
 def usable_reviews_for_keys(item_keys: list[str]) -> dict[str, Any]:
-    """Display/Today seam for a bounded key set: current OR outdated-but-valid
-    reviews, each tagged with ``review_freshness`` (mirrors ``usable_reviews`` the
-    way ``current_reviews_for_keys`` mirrors ``current_reviews``)."""
+    """Like ``usable_reviews``, for a bounded key set; invalid cache bytes fail without repair."""
     keys = {key for key in item_keys if key}
     if not keys:
         return {}

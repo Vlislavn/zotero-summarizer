@@ -145,7 +145,7 @@ def test_version_bound_empty_coverage_keeps_unknown_distinct_from_failure(paper_
     current = coverage_grade(spec, rubric, set(), has_red_flag=has_red_flag)
 
     assert old.band == "flag" and old.grade == "D" and old.fraction == 0.0
-    assert current.band == ("flag" if has_red_flag else "uncertain")
+    assert current.band == "uncertain"  # a structural flag cannot grade an empty assessment
     assert current.met == current.applicable == 0
     assert current.fraction is None and current.grade == "" and current.missing_critical == []
 

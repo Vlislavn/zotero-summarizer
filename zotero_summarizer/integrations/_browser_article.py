@@ -5,7 +5,34 @@ import math
 import os
 import time
 import uuid
+from pathlib import Path
 from typing import Any
+
+from zotero_summarizer.integrations._interstitial import MAX_INTERSTITIAL_CHARS, unreadable_source
+from zotero_summarizer.integrations.pdf_fetch import valid_pdf_path
+
+
+def interstitial_pdf(source: Path | bytes) -> bool:
+    """Detect known wall text even inside PDF bytes, without reading a long paper's text."""
+    import fitz
+
+    try:
+        document = fitz.open(source) if isinstance(source, Path) else fitz.open(stream=source, filetype="pdf")
+        with document:
+            if document.page_count > 8:
+                return False
+            text = ""
+            for page in document:
+                text += " " + " ".join(page.get_text().split())
+                if len(text.strip()) >= MAX_INTERSTITIAL_CHARS:
+                    return False
+            return unreadable_source(text, document.metadata.get("title", "") if document.metadata else "") is not None
+    except (fitz.FileDataError, fitz.FileNotFoundError):
+        return False  # Preserve the existing magic/size contract for non-interstitial files.
+
+
+def browser_cache_hit(path: Path, *, max_bytes: int) -> bool:
+    return valid_pdf_path(path, max_bytes=max_bytes) and not interstitial_pdf(path)
 
 _NODE_BUDGET_ENV = "ZS_BROWSER_ARTICLE_NODE_BUDGET"
 _DEFAULT_DOM_NODE_BUDGET = 100_000
